@@ -1,0 +1,13 @@
+[project]
+name = "predicting-time-to-surgery"
+version = "0.1.0"
+description = "Integração de dados hospitalares do SNS para estudar a demora antes da cirurgia."
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.4",
+    "pandas>=3.1.0",
+    "seaborn>=0.13.2",
+    "statsmodels>=0.15.0",
+]
