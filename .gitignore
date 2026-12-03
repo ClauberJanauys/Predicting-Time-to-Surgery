@@ -8,3 +8,9 @@ __pycache__/
 .env
 .env.*
 !.env.example
+.Rproj.user/
+*.Rproj
+.Rhistory
+.RData
+.Ruserdata
+Rplots.pdf
