@@ -4981,3 +4981,2970 @@ par(mfrow = c(1, 1))
 # antes de proceder a eventuais modificacoes
 # dos modelos.
 
+
+# 11. IDENTIFICACAO DE OUTLIERS
+
+# 11.1. Representacao grafica
+
+par(mfrow = c(1, 2))
+
+# Familia VIF6
+
+plot(residuos_padronizados,
+     main = "Outliers - VIF6",
+     xlab = "Observacoes",
+     ylab = "Residuos padronizados",
+     pch = 19, col = cor_pontos)
+
+abline(h = 0)
+abline(h = c(-3, 3), col = "red", lty = 2)
+
+# Familia VIF10
+
+plot(residuos_padronizados_alt,
+     main = "Outliers - VIF10",
+     xlab = "Observacoes",
+     ylab = "Residuos padronizados",
+     pch = 19, col = cor_pontos)
+
+abline(h = 0)
+abline(h = c(-3, 3), col = "red", lty = 2)
+
+par(mfrow = c(1, 1))
+
+# 11.2. Identificacao dos outliers
+
+# Familia VIF6
+
+outliers <- which(abs(residuos_padronizados) >= 3)
+
+outliers
+
+length(outliers)
+
+length(outliers) / nobs(modelo_contextual) * 100
+
+# Familia VIF10
+
+outliers_alt <- which(abs(residuos_padronizados_alt) >= 3)
+
+outliers_alt
+
+length(outliers_alt)
+
+length(outliers_alt) /
+  nobs(modelo_contextual_alternativo) * 100
+
+# 11.3. Comparacao dos outliers entre modelos
+
+# Outliers comuns aos dois modelos
+
+outliers_comuns <- intersect(outliers, outliers_alt)
+
+outliers_comuns
+length(outliers_comuns)
+
+# Outliers exclusivos do VIF6
+
+setdiff(outliers, outliers_alt)
+
+# Outliers exclusivos do VIF10
+
+setdiff(outliers_alt, outliers)
+
+# Total de observacoes distintas sinalizadas
+
+outliers_total <- union(outliers, outliers_alt)
+
+length(outliers_total)
+
+# 11.4. Caracterizacao dos outliers
+
+# 11.4.1. Identificacao das observacoes
+
+tabela_outliers <- data.frame(
+  ID = dados_modelo$id[outliers_total],
+  
+  Hospital = dados_modelo$instituicao[outliers_total],
+  
+  Ano = dados_modelo$ano[outliers_total],
+  
+  Mes = dados_modelo$mes[outliers_total],
+  
+  Demora_observada =
+    dados_modelo$demora_media[outliers_total],
+  
+  Demora_ajustada_VIF6 =
+    fitted(modelo_contextual)[outliers_total],
+  
+  Demora_ajustada_VIF10 =
+    fitted(modelo_contextual_alternativo)[outliers_total],
+  
+  Residuo_VIF6 =
+    residuos_padronizados[outliers_total],
+  
+  Residuo_VIF10 =
+    residuos_padronizados_alt[outliers_total]
+)
+
+View(tabela_outliers)
+
+# 11.4.2. Distribuicao dos outliers
+
+# Distribuicao por hospital
+
+sort(table(tabela_outliers$Hospital),
+     decreasing = TRUE)
+
+# Distribuicao por ano
+
+table(tabela_outliers$Ano)
+
+# 11.5. Criacao da variavel periodo_pandemico
+
+dados_modelo$periodo_pandemico <- ifelse(
+  (dados_modelo$ano == 2020 &
+     as.numeric(as.character(dados_modelo$mes)) >= 3) |
+    dados_modelo$ano == 2021 |
+    (dados_modelo$ano == 2022 &
+       as.numeric(as.character(dados_modelo$mes)) <= 7),
+  1, 0
+)
+
+table(dados_modelo$periodo_pandemico)
+
+table(dados_modelo$ano,
+      dados_modelo$periodo_pandemico)
+
+# Centralizacao do ano
+
+dados_modelo$ano_c <- dados_modelo$ano - 2021
+
+# 11.5.1. Modelos aditivos
+
+# Familia VIF6
+
+modelo_pandemia <- update(
+  modelo_contextual,
+  . ~ . - ano + ano_c + periodo_pandemico
+)
+
+summary(modelo_pandemia)
+
+# Familia VIF10
+
+modelo_alt_pandemia <- update(
+  modelo_contextual_alternativo,
+  . ~ . - ano + ano_c + periodo_pandemico
+)
+
+summary(modelo_alt_pandemia)
+
+# 11.5.2. Modelos com interacao
+
+# Familia VIF6
+
+modelo_pandemia_interacao <- update(
+  modelo_pandemia,
+  . ~ . + ano_c:periodo_pandemico
+)
+
+summary(modelo_pandemia_interacao)
+
+# Familia VIF10
+
+modelo_alt_pandemia_interacao <- update(
+  modelo_alt_pandemia,
+  . ~ . + ano_c:periodo_pandemico
+)
+
+summary(modelo_alt_pandemia_interacao)
+
+# 11.5.3. Testes F parciais
+
+# Familia VIF6
+
+# Contributo da variavel pandemica
+anova(modelo_contextual, modelo_pandemia)
+
+# Contributo da interacao
+anova(modelo_pandemia, modelo_pandemia_interacao)
+
+# Contributo conjunto
+anova(modelo_contextual, modelo_pandemia_interacao)
+
+
+# Familia VIF10
+
+# Contributo da variavel pandemica
+anova(modelo_contextual_alternativo,
+      modelo_alt_pandemia)
+
+# Contributo da interacao
+anova(modelo_alt_pandemia,
+      modelo_alt_pandemia_interacao)
+
+# Contributo conjunto
+anova(modelo_contextual_alternativo,
+      modelo_alt_pandemia_interacao)
+
+# 11.5.4. Comparacao global
+
+modelos_pandemia <- list(
+  VIF6_Contextual = modelo_contextual,
+  VIF6_Pandemia = modelo_pandemia,
+  VIF6_Interacao = modelo_pandemia_interacao,
+  
+  VIF10_Contextual = modelo_contextual_alternativo,
+  VIF10_Pandemia = modelo_alt_pandemia,
+  VIF10_Interacao = modelo_alt_pandemia_interacao
+)
+
+resumos_pandemia <- lapply(modelos_pandemia, summary)
+
+comparacao_pandemia <- data.frame(
+  Coeficientes_preditores = c(16, 17, 18, 12, 13, 14),
+  
+  R2 = sapply(resumos_pandemia, "[[", "r.squared"),
+  
+  R2_ajustado = sapply(
+    resumos_pandemia, "[[", "adj.r.squared"
+  ),
+  
+  QME = sapply(resumos_pandemia, "[[", "sigma")^2,
+  
+  AIC = sapply(modelos_pandemia, AIC),
+  
+  BIC = sapply(modelos_pandemia, BIC),
+  
+  N = sapply(modelos_pandemia, nobs)
+)
+
+round(comparacao_pandemia, 4)
+
+# 11.5.5. Multicolinearidade
+
+# Familia VIF6
+
+vif_pandemia <- vif(modelo_pandemia)
+
+vif_pandemia_interacao <- vif(
+  modelo_pandemia_interacao
+)
+
+sort(vif_pandemia, decreasing = TRUE)
+
+sort(vif_pandemia_interacao, decreasing = TRUE)
+
+
+# Familia VIF10
+
+vif_alt_pandemia <- vif(modelo_alt_pandemia)
+
+vif_alt_pandemia_interacao <- vif(
+  modelo_alt_pandemia_interacao
+)
+
+sort(vif_alt_pandemia, decreasing = TRUE)
+
+sort(vif_alt_pandemia_interacao, decreasing = TRUE)
+
+# 11.5.6. Comparacao dos declives temporais
+
+# Familia VIF6
+
+coef(modelo_pandemia_interacao)["ano_c"]
+
+coef(modelo_pandemia_interacao)["ano_c"] +
+  coef(modelo_pandemia_interacao)["ano_c:periodo_pandemico"]
+
+
+# Familia VIF10
+
+coef(modelo_alt_pandemia_interacao)["ano_c"]
+
+coef(modelo_alt_pandemia_interacao)["ano_c"] +
+  coef(modelo_alt_pandemia_interacao)["ano_c:periodo_pandemico"]
+
+# 11.5.8. Conclusao da analise do periodo pandemico
+
+# A inclusao isolada da variavel periodo_pandemico
+# nao apresenta significancia estatistica
+# em nenhuma das familias de modelos.
+
+# A interacao entre o ano e o periodo pandemico
+# apresenta significancia estatistica em ambas
+# as familias, sugerindo uma alteracao da
+# tendencia temporal durante esse periodo.
+
+# Contudo, os ganhos no R2 ajustado e QME
+# sao reduzidos e o BIC favorece os modelos
+# contextuais originais.
+
+# A inclusao da interacao nao provoca um
+# agravamento relevante da multicolinearidade.
+
+# Privilegiando a parcimonia e considerando
+# o reduzido contributo explicativo adicional,
+# optou-se por manter os modelos contextuais
+# sem a variavel pandemica e a sua interacao.
+
+# A analise tem natureza exploratoria e os
+# resultados nao permitem estabelecer causalidade.
+
+
+# 12. IDENTIFICACAO DE PONTOS DE ALAVANCA (LEVERAGE)
+
+# 12.1. Calculo do leverage e dos limites
+
+# Familia VIF6
+
+n <- nobs(modelo_contextual)
+p <- modelo_contextual$rank - 1
+
+leverage <- hatvalues(modelo_contextual)
+
+limite_leverage <- 2*(p + 1)/n
+
+limite_leverage
+
+summary(leverage)
+
+
+# Familia VIF10
+
+n_alt <- nobs(modelo_contextual_alternativo)
+p_alt <- modelo_contextual_alternativo$rank - 1
+
+leverage_alt <- hatvalues(modelo_contextual_alternativo)
+
+limite_leverage_alt <- 2*(p_alt + 1)/n_alt
+
+limite_leverage_alt
+
+summary(leverage_alt)
+
+# 12.2. Representacao grafica do leverage
+
+par(mfrow = c(1, 2))
+
+# Familia VIF6
+
+plot(leverage,
+     main = "Leverage - VIF6",
+     xlab = "Observacoes",
+     ylab = "Leverage",
+     pch = 19, col = cor_pontos)
+
+abline(h = limite_leverage, col = "red", lty = 2)
+
+
+# Familia VIF10
+
+plot(leverage_alt,
+     main = "Leverage - VIF10",
+     xlab = "Observacoes",
+     ylab = "Leverage",
+     pch = 19, col = cor_pontos)
+
+abline(h = limite_leverage_alt, col = "red", lty = 2)
+
+par(mfrow = c(1, 1))
+
+# 12.3. Identificacao dos pontos de leverage elevado
+
+# Familia VIF6
+
+alavanca <- which(leverage > limite_leverage)
+
+alavanca
+
+length(alavanca)
+
+length(alavanca)/n * 100
+
+
+# Familia VIF10
+
+alavanca_alt <- which(leverage_alt > limite_leverage_alt)
+
+alavanca_alt
+
+length(alavanca_alt)
+
+length(alavanca_alt)/n_alt * 100
+
+comparacao_leverage <- data.frame(
+  Modelo = c("VIF6", "VIF10"),
+  
+  N = c(n, n_alt),
+  
+  Limite = c(
+    limite_leverage,
+    limite_leverage_alt
+  ),
+  
+  Leverage_maximo = c(
+    max(leverage),
+    max(leverage_alt)
+  ),
+  
+  Sinalizados = c(
+    length(alavanca),
+    length(alavanca_alt)
+  ),
+  
+  Percentagem = c(
+    length(alavanca)/n * 100,
+    length(alavanca_alt)/n_alt * 100
+  )
+)
+
+comparacao_leverage
+
+# 12.4. Comparacao entre modelos
+
+# Pontos comuns
+
+alavanca_comuns <- intersect(alavanca, alavanca_alt)
+
+length(alavanca_comuns)
+
+# Pontos exclusivos do VIF6
+
+length(setdiff(alavanca, alavanca_alt))
+
+# Pontos exclusivos do VIF10
+
+length(setdiff(alavanca_alt, alavanca))
+
+# Total de observacoes distintas sinalizadas
+
+alavanca_total <- union(alavanca, alavanca_alt)
+
+length(alavanca_total)
+
+# 12.5. Caracterizacao das observacoes
+
+tabela_leverage <- data.frame(
+  ID = dados_modelo$id[alavanca_total],
+  
+  Hospital = dados_modelo$instituicao[alavanca_total],
+  
+  Ano = dados_modelo$ano[alavanca_total],
+  
+  Mes = dados_modelo$mes[alavanca_total],
+  
+  Leverage_VIF6 = leverage[alavanca_total],
+  
+  Leverage_VIF10 = leverage_alt[alavanca_total]
+)
+
+View(tabela_leverage)
+
+# Distribuicao por hospital
+
+sort(table(tabela_leverage$Hospital),
+     decreasing = TRUE)
+
+# Distribuicao por ano
+
+table(tabela_leverage$Ano)
+
+# Dez maiores valores de leverage em cada modelo
+
+head(sort(leverage, decreasing = TRUE), 10)
+
+head(sort(leverage_alt, decreasing = TRUE), 10)
+
+# 12.6. Relacao entre outliers e leverage
+
+# Familia VIF6
+
+outliers_alavanca <- intersect(outliers, alavanca)
+
+length(outliers_alavanca)
+
+dados_modelo[outliers_alavanca,
+             c("id", "instituicao", "ano", "mes")]
+
+
+# Familia VIF10
+
+outliers_alavanca_alt <- intersect(
+  outliers_alt, alavanca_alt
+)
+
+length(outliers_alavanca_alt)
+
+dados_modelo[outliers_alavanca_alt,
+             c("id", "instituicao", "ano", "mes")]
+
+comparacao_outliers_leverage <- data.frame(
+  Modelo = c("VIF6", "VIF10"),
+  
+  Apenas_outliers = c(
+    length(setdiff(outliers, alavanca)),
+    length(setdiff(outliers_alt, alavanca_alt))
+  ),
+  
+  Apenas_leverage = c(
+    length(setdiff(alavanca, outliers)),
+    length(setdiff(alavanca_alt, outliers_alt))
+  ),
+  
+  Ambos = c(
+    length(outliers_alavanca),
+    length(outliers_alavanca_alt)
+  )
+)
+
+comparacao_outliers_leverage
+
+# 12.7. Conclusao da analise de leverage
+
+# Foram identificadas 273 observacoes com leverage
+# elevado no VIF6 (8.12%) e 277 no VIF10 (8.24%).
+
+# Das 332 observacoes distintas sinalizadas,
+# 218 sao comuns aos dois modelos.
+
+# Verifica-se uma concentracao de observacoes
+# com leverage elevado nos centros hospitalares
+# universitarios, possivelmente associada
+# a dimensao e atividade dessas instituicoes.
+
+# Destacam-se as observacoes com ID 3360,
+# 2229 e 3354 pelos elevados valores de leverage
+# em ambas as familias de modelos.
+
+# Foram identificadas 7 observacoes no VIF6
+# e 5 no VIF10 que apresentam simultaneamente
+# residuos padronizados elevados e leverage elevado.
+
+# Cinco dessas observacoes sao comuns aos
+# dois modelos.
+
+# Um leverage elevado nao implica necessariamente
+# que a observacao seja incorreta ou influente.
+
+# Optou-se por manter todas as observacoes
+# e avaliar posteriormente a sua influencia
+# nos modelos estimados.
+
+
+# 13. IDENTIFICACAO DE OBSERVACOES INFLUENTES
+
+# 13.1. Distancia de Cook
+
+# 13.1.1. Calculo e limites
+
+# Familia VIF6
+
+cook <- cooks.distance(modelo_contextual)
+
+limite_cook <- qf(0.5, p+1, n-p-1)
+
+limite_cook
+summary(cook)
+
+# Familia VIF10
+
+cook_alt <- cooks.distance(modelo_contextual_alternativo)
+
+limite_cook_alt <- qf(0.5, p_alt+1, n_alt-p_alt-1)
+
+limite_cook_alt
+summary(cook_alt)
+
+# 13.1.2. Representacao grafica
+
+par(mfrow = c(1, 2))
+
+plot(cook,
+     main = "Distancia de Cook - VIF6",
+     xlab = "Observacoes",
+     ylab = "Distancia de Cook",
+     type = "h",
+     ylim = c(0, 1.1))
+
+abline(h = 1, col = "red", lty = 2)
+abline(h = limite_cook, col = "blue", lty = 2)
+
+plot(cook_alt,
+     main = "Distancia de Cook - VIF10",
+     xlab = "Observacoes",
+     ylab = "Distancia de Cook",
+     type = "h",
+     ylim = c(0, 1.1))
+
+abline(h = 1, col = "red", lty = 2)
+abline(h = limite_cook_alt, col = "blue", lty = 2)
+
+par(mfrow = c(1, 1))
+
+# 13.1.3. Identificacao das observacoes influentes
+
+# Familia VIF6
+
+influentes_cook <- which(cook > 1)
+
+influentes_f <- which(cook > limite_cook)
+
+influentes_cook
+influentes_f
+
+# Familia VIF10
+
+influentes_cook_alt <- which(cook_alt > 1)
+
+influentes_f_alt <- which(cook_alt > limite_cook_alt)
+
+influentes_cook_alt
+influentes_f_alt
+
+# Comparacao entre modelos
+
+comparacao_cook <- data.frame(
+  Modelo = c("VIF6", "VIF10"),
+  
+  Cook_maximo = c(max(cook), max(cook_alt)),
+  
+  Limite_F = c(limite_cook, limite_cook_alt),
+  
+  Cook_1 = c(
+    length(influentes_cook),
+    length(influentes_cook_alt)
+  ),
+  
+  Cook_F = c(
+    length(influentes_f),
+    length(influentes_f_alt)
+  )
+)
+
+comparacao_cook
+
+# 13.1.4. Dez maiores distancias de Cook
+
+head(sort(cook, decreasing = TRUE), 10)
+
+head(sort(cook_alt, decreasing = TRUE), 10)
+
+# 13.2. DFFITS
+
+# 13.2.1. Calculo e limites
+
+# Familia VIF6
+
+dff <- dffits(modelo_contextual)
+
+limite_dff <- 2*sqrt((p+1)/(n-p-1))
+
+limite_dff
+summary(dff)
+
+# Familia VIF10
+
+dff_alt <- dffits(modelo_contextual_alternativo)
+
+limite_dff_alt <- 2*sqrt(
+  (p_alt+1)/(n_alt-p_alt-1)
+)
+
+limite_dff_alt
+summary(dff_alt)
+
+# 13.2.2. Representacao grafica
+
+par(mfrow = c(1, 2))
+
+plot(dff,
+     main = "DFFITS - VIF6",
+     xlab = "Observacoes",
+     ylab = "DFFITS",
+     type = "h")
+
+abline(h = 0)
+abline(h = c(-limite_dff, limite_dff),
+       col = "red", lty = 2)
+
+plot(dff_alt,
+     main = "DFFITS - VIF10",
+     xlab = "Observacoes",
+     ylab = "DFFITS",
+     type = "h")
+
+abline(h = 0)
+abline(h = c(-limite_dff_alt, limite_dff_alt),
+       col = "red", lty = 2)
+
+par(mfrow = c(1, 1))
+
+# 13.2.3. Identificacao das observacoes influentes
+
+# Familia VIF6
+
+influentes_dff <- which(abs(dff) > limite_dff)
+
+length(influentes_dff)
+
+length(influentes_dff)/n * 100
+
+# Familia VIF10
+
+influentes_dff_alt <- which(
+  abs(dff_alt) > limite_dff_alt
+)
+
+length(influentes_dff_alt)
+
+length(influentes_dff_alt)/n_alt * 100
+
+# Observacoes comuns
+
+length(intersect(influentes_dff,
+                 influentes_dff_alt))
+
+# Dez maiores valores absolutos
+
+head(sort(abs(dff), decreasing = TRUE), 10)
+
+head(sort(abs(dff_alt), decreasing = TRUE), 10)
+
+# 13.3. Grafico integrado de influencia
+
+par(mfrow = c(1, 1),
+    mar = c(5, 5, 7, 2))
+
+# Familia VIF6
+
+influencePlot(
+  modelo_contextual,
+  scale = 5,
+  xlim = c(-0.02, 0.75),
+  ylim = c(-9, 15),
+  xlab = "Leverage",
+  ylab = "Residuos studentizados"
+)
+
+title("Influencia - VIF6", line = 5)
+
+
+# Familia VIF10
+
+influencePlot(
+  modelo_contextual_alternativo,
+  scale = 5,
+  xlim = c(-0.02, 0.75),
+  ylim = c(-9, 15),
+  xlab = "Leverage",
+  ylab = "Residuos studentizados"
+)
+
+title("Influencia - VIF10", line = 5)
+
+par(mar = c(5.1, 4.1, 4.1, 2.1))
+
+# 13.4. Comparacao global
+
+comparacao_diagnostico <- data.frame(
+  Modelo = c("VIF6", "VIF10"),
+  
+  Outliers = c(
+    length(outliers),
+    length(outliers_alt)
+  ),
+  
+  Leverage = c(
+    length(alavanca),
+    length(alavanca_alt)
+  ),
+  
+  Cook_1 = c(
+    length(influentes_cook),
+    length(influentes_cook_alt)
+  ),
+  
+  Cook_F = c(
+    length(influentes_f),
+    length(influentes_f_alt)
+  ),
+  
+  DFFITS = c(
+    length(influentes_dff),
+    length(influentes_dff_alt)
+  )
+)
+
+comparacao_diagnostico
+
+# 13.5. Identificacao das observacoes prioritarias
+
+prioritarios <- sort(unique(c(
+  influentes_cook,
+  influentes_cook_alt,
+  influentes_f,
+  influentes_f_alt,
+  head(order(cook, decreasing = TRUE), 10),
+  head(order(cook_alt, decreasing = TRUE), 10),
+  head(order(abs(dff), decreasing = TRUE), 10),
+  head(order(abs(dff_alt), decreasing = TRUE), 10)
+)))
+
+length(prioritarios)
+
+# Tabela integrada de diagnostico
+
+tabela_influentes <- data.frame(
+  ID = dados_modelo$id[prioritarios],
+  
+  Hospital = dados_modelo$instituicao[prioritarios],
+  
+  Ano = dados_modelo$ano[prioritarios],
+  
+  Mes = dados_modelo$mes[prioritarios],
+  
+  Demora_observada =
+    dados_modelo$demora_media[prioritarios],
+  
+  Residuo_VIF6 =
+    residuos_padronizados[prioritarios],
+  
+  Residuo_VIF10 =
+    residuos_padronizados_alt[prioritarios],
+  
+  Leverage_VIF6 = leverage[prioritarios],
+  
+  Leverage_VIF10 = leverage_alt[prioritarios],
+  
+  Cook_VIF6 = cook[prioritarios],
+  
+  Cook_VIF10 = cook_alt[prioritarios],
+  
+  DFFITS_VIF6 = dff[prioritarios],
+  
+  DFFITS_VIF10 = dff_alt[prioritarios]
+)
+
+tabela_influentes
+
+View(tabela_influentes)
+
+# 13.7. Conclusao da analise de influencia
+
+# Nenhuma observacao ultrapassa os limites
+# estabelecidos para a distancia de Cook.
+
+# Contudo, existem observacoes que apresentam
+# valores consideravelmente superiores aos restantes.
+
+# O DFFITS permitiu identificar 133 observacoes
+# no VIF6 (3.95%) e 128 no VIF10 (3.81%).
+
+# Das 157 observacoes distintas sinalizadas
+# pelo DFFITS, 104 sao comuns aos dois modelos.
+
+# Destacam-se as observacoes com ID 2229 e 1904,
+# que apresentam os maiores valores de Cook
+# e DFFITS em ambas as familias de modelos.
+
+# A observacao 3360 apresenta leverage muito
+# elevado, mas uma influencia relativamente
+# reduzida devido ao seu pequeno residuo.
+
+# A analise conjunta das medidas de diagnostico
+# permitiu identificar observacoes prioritarias
+# para a analise de sensibilidade.
+
+# A identificacao de observacoes influentes
+# nao implica necessariamente a sua exclusao.
+
+# Optou-se por manter todas as observacoes
+# nesta etapa e avaliar posteriormente o impacto
+# da sua exclusao nos modelos estimados.
+
+
+# 14. ANALISE DE SENSIBILIDADE E CORRECAO DOS MODELOS
+
+# 14.1. Investigacao das observacoes prioritarias
+
+ids_investigar <- c(2229, 1904, 3354, 3360, 1622, 182)
+
+dados_investigar <- dados_modelo[
+  dados_modelo$id %in% ids_investigar, 
+]
+
+View(dados_investigar)
+
+# Valores associados a variavel resposta
+
+dados_investigar[, c(
+  "id", "instituicao", "ano", "mes",
+  "dias_ate_cirurgia", "episodios", "demora_media"
+)]
+
+# Comparar São João
+dados_sao_joao <- subset(
+  dados_treino,
+  as.character(hospital) ==
+    as.character(dados_modelo$hospital[dados_modelo$id == 2229]) &
+    ano == 2020
+)
+
+View(dados_sao_joao)
+
+# Comparar Lisboal Central
+dados_lisboa_central <- subset(
+  dados_treino,
+  as.character(hospital) ==
+    as.character(dados_modelo$hospital[dados_modelo$id == 1904]) &
+    ano == 2020
+)
+
+View(dados_lisboa_central)
+
+# Comparar Loures
+dados_loures <- subset(
+  dados_treino,
+  as.character(hospital) ==
+    as.character(dados_modelo$hospital[dados_modelo$id == 3354]) &
+    ano == 2022
+)
+
+View(dados_loures)
+
+# 14.2. Analise de sensibilidade individual
+
+# 14.2.1. Exclusao temporaria da observacao 2229
+
+dados_sem_2229 <- dados_modelo[
+  dados_modelo$id != 2229,
+]
+
+# Familia VIF6
+
+modelo_sem_2229 <- update(
+  modelo_contextual,
+  data = dados_sem_2229
+)
+
+summary(modelo_sem_2229)
+
+# Familia VIF10
+
+modelo_alt_sem_2229 <- update(
+  modelo_contextual_alternativo,
+  data = dados_sem_2229
+)
+
+summary(modelo_alt_sem_2229)
+
+# 14.2.2. Exclusao temporaria da observacao 1904
+
+dados_sem_1904 <- dados_modelo[
+  dados_modelo$id != 1904,
+]
+
+# Familia VIF6
+
+modelo_sem_1904 <- update(
+  modelo_contextual,
+  data = dados_sem_1904
+)
+
+summary(modelo_sem_1904)
+
+# Familia VIF10
+
+modelo_alt_sem_1904 <- update(
+  modelo_contextual_alternativo,
+  data = dados_sem_1904
+)
+
+summary(modelo_alt_sem_1904)
+
+# 14.2.3. Comparacao dos coeficientes
+
+# Familia VIF6
+
+comparacao_coef_sensibilidade <- cbind(
+  Original = coef(modelo_contextual),
+  Sem_2229 = coef(modelo_sem_2229),
+  Sem_1904 = coef(modelo_sem_1904)
+)
+
+comparacao_coef_sensibilidade
+
+
+# Familia VIF10
+
+comparacao_coef_sensibilidade_alt <- cbind(
+  Original = coef(modelo_contextual_alternativo),
+  Sem_2229 = coef(modelo_alt_sem_2229),
+  Sem_1904 = coef(modelo_alt_sem_1904)
+)
+
+comparacao_coef_sensibilidade_alt
+
+# 14.2.4. Comparacao do ajustamento
+
+modelos_sensibilidade <- list(
+  VIF6_Original = modelo_contextual,
+  VIF6_Sem_2229 = modelo_sem_2229,
+  VIF6_Sem_1904 = modelo_sem_1904,
+  
+  VIF10_Original = modelo_contextual_alternativo,
+  VIF10_Sem_2229 = modelo_alt_sem_2229,
+  VIF10_Sem_1904 = modelo_alt_sem_1904
+)
+
+resumos_sensibilidade <- lapply(
+  modelos_sensibilidade, summary
+)
+
+comparacao_sensibilidade <- data.frame(
+  N = sapply(modelos_sensibilidade, nobs),
+  
+  R2 = sapply(
+    resumos_sensibilidade, "[[", "r.squared"
+  ),
+  
+  R2_ajustado = sapply(
+    resumos_sensibilidade, "[[", "adj.r.squared"
+  ),
+  
+  QME = sapply(
+    resumos_sensibilidade, "[[", "sigma"
+  )^2
+)
+
+round(comparacao_sensibilidade, 6)
+
+# 14.2.4. Conclusao da analise de sensibilidade individual
+
+# A exclusao individual das observacoes 2229
+# e 1904 nao altera os sinais dos coeficientes
+# em nenhuma das familias de modelos.
+
+# Contudo, verificam-se alteracoes relevantes
+# na magnitude de alguns coeficientes,
+# particularmente apos a exclusao do ID 2229.
+
+# A exclusao do ID 1904 provoca a perda de
+# significancia estatistica da variavel
+# doentes_saidos_medica na familia VIF6.
+
+# A investigacao dos dados revelou valores
+# invulgares nos dias de internamento do ID 2229
+# e nos doentes saidos do ID 1904.
+
+# Estas anomalias poderao contribuir para
+# a influencia das respetivas observacoes.
+
+# Identificaram-se ainda possiveis inconsistencias
+# nos dias de internamento do Hospital de Loures
+# durante varios meses de 2022.
+
+# Os modelos apresentam estabilidade quanto
+# a direcao das associacoes, mas sensibilidade
+# quanto a magnitude de alguns coeficientes
+# e a significancia estatistica.
+
+# Justifica-se, assim, uma analise de sensibilidade
+# conjunta das observacoes identificadas.
+
+# 14.3. Analise de sensibilidade conjunta
+
+# 14.3.1. Exclusao dos IDs 2229 e 1904
+
+dados_sem_ambos <- dados_modelo[
+  !dados_modelo$id %in% c(2229, 1904),
+]
+
+# Familia VIF6
+
+modelo_sem_ambos <- update(
+  modelo_contextual,
+  data = dados_sem_ambos
+)
+
+summary(modelo_sem_ambos)
+
+# Familia VIF10
+
+modelo_alt_sem_ambos <- update(
+  modelo_contextual_alternativo,
+  data = dados_sem_ambos
+)
+
+summary(modelo_alt_sem_ambos)
+
+# 14.3.2. Exclusao das observacoes de Loures
+
+ids_loures <- c(
+  3352, 3353, 3354, 3356,
+  3357, 3358, 3359, 3360
+)
+
+dados_sem_loures <- dados_modelo[
+  !dados_modelo$id %in% ids_loures,
+]
+
+# Familia VIF6
+
+modelo_sem_loures <- update(
+  modelo_contextual,
+  data = dados_sem_loures
+)
+
+summary(modelo_sem_loures)
+
+# Familia VIF10
+
+modelo_alt_sem_loures <- update(
+  modelo_contextual_alternativo,
+  data = dados_sem_loures
+)
+
+summary(modelo_alt_sem_loures)
+
+# 14.3.3. Exclusao conjunta das observacoes
+
+ids_excluir <- c(2229, 1904, ids_loures)
+
+dados_sem_todos <- dados_modelo[
+  !dados_modelo$id %in% ids_excluir,
+]
+
+# Familia VIF6
+
+modelo_sem_todos <- update(
+  modelo_contextual,
+  data = dados_sem_todos
+)
+
+summary(modelo_sem_todos)
+
+# Familia VIF10
+
+modelo_alt_sem_todos <- update(
+  modelo_contextual_alternativo,
+  data = dados_sem_todos
+)
+
+summary(modelo_alt_sem_todos)
+
+# 14.3.4. Comparacao dos coeficientes
+
+# Familia VIF6
+
+comparacao_coef_sensibilidade <- cbind(
+  Original = coef(modelo_contextual),
+  Sem_2229 = coef(modelo_sem_2229),
+  Sem_1904 = coef(modelo_sem_1904),
+  Sem_ambos = coef(modelo_sem_ambos),
+  Sem_loures = coef(modelo_sem_loures),
+  Sem_todos = coef(modelo_sem_todos)
+)
+
+comparacao_coef_sensibilidade
+
+
+# Familia VIF10
+
+comparacao_coef_sensibilidade_alt <- cbind(
+  Original = coef(modelo_contextual_alternativo),
+  Sem_2229 = coef(modelo_alt_sem_2229),
+  Sem_1904 = coef(modelo_alt_sem_1904),
+  Sem_ambos = coef(modelo_alt_sem_ambos),
+  Sem_loures = coef(modelo_alt_sem_loures),
+  Sem_todos = coef(modelo_alt_sem_todos)
+)
+
+comparacao_coef_sensibilidade_alt
+
+# 14.3.5. Comparacao global do ajustamento
+
+modelos_sensibilidade <- list(
+  VIF6_Original = modelo_contextual,
+  VIF6_Sem_2229 = modelo_sem_2229,
+  VIF6_Sem_1904 = modelo_sem_1904,
+  VIF6_Sem_ambos = modelo_sem_ambos,
+  VIF6_Sem_loures = modelo_sem_loures,
+  VIF6_Sem_todos = modelo_sem_todos,
+  
+  VIF10_Original = modelo_contextual_alternativo,
+  VIF10_Sem_2229 = modelo_alt_sem_2229,
+  VIF10_Sem_1904 = modelo_alt_sem_1904,
+  VIF10_Sem_ambos = modelo_alt_sem_ambos,
+  VIF10_Sem_loures = modelo_alt_sem_loures,
+  VIF10_Sem_todos = modelo_alt_sem_todos
+)
+
+resumos_sensibilidade <- lapply(
+  modelos_sensibilidade, summary
+)
+
+comparacao_sensibilidade <- data.frame(
+  N = sapply(modelos_sensibilidade, nobs),
+  
+  R2 = sapply(
+    resumos_sensibilidade, "[[", "r.squared"
+  ),
+  
+  R2_ajustado = sapply(
+    resumos_sensibilidade, "[[", "adj.r.squared"
+  ),
+  
+  QME = sapply(
+    resumos_sensibilidade, "[[", "sigma"
+  )^2
+)
+
+round(comparacao_sensibilidade, 6)
+
+# 14.3.6. Multicolinearidade
+
+# Familia VIF6
+
+vif_sensibilidade <- cbind(
+  Original = vif(modelo_contextual),
+  Sem_ambos = vif(modelo_sem_ambos),
+  Sem_loures = vif(modelo_sem_loures),
+  Sem_todos = vif(modelo_sem_todos)
+)
+
+round(vif_sensibilidade, 4)
+
+
+# Familia VIF10
+
+vif_sensibilidade_alt <- cbind(
+  Original = vif(modelo_contextual_alternativo),
+  Sem_ambos = vif(modelo_alt_sem_ambos),
+  Sem_loures = vif(modelo_alt_sem_loures),
+  Sem_todos = vif(modelo_alt_sem_todos)
+)
+
+round(vif_sensibilidade_alt, 4)
+
+# 14.3.8. Conclusao da sensibilidade conjunta
+
+# A exclusao das observacoes nao provoca
+# alteracoes nos sinais dos coeficientes.
+
+# Contudo, verificam-se alteracoes relevantes
+# na magnitude de alguns coeficientes e na
+# significancia da variavel doentes_saidos_medica.
+
+# Os ganhos na qualidade do ajustamento sao
+# relativamente reduzidos.
+
+# A exclusao das observacoes nao resolve
+# os problemas de multicolinearidade,
+# agravando alguns dos valores de VIF.
+
+# A decisao de exclusao deve considerar
+# principalmente a qualidade dos dados,
+# e nao apenas os indicadores estatisticos.
+
+# Torna-se necessario reavaliar os pressupostos
+# antes de decidir sobre as alteracoes definitivas.
+
+# 14.4. Reavaliacao dos pressupostos
+
+# 14.4.1. Modelos a avaliar
+
+modelos_diagnostico <- modelos_sensibilidade[c(
+  "VIF6_Original",
+  "VIF6_Sem_ambos",
+  "VIF6_Sem_loures",
+  "VIF6_Sem_todos",
+  "VIF10_Original",
+  "VIF10_Sem_ambos",
+  "VIF10_Sem_loures",
+  "VIF10_Sem_todos"
+)]
+
+# Extracao dos residuos
+
+residuos_sensibilidade <- lapply(
+  modelos_diagnostico, residuals
+)
+
+residuos_pad_sensibilidade <- lapply(
+  modelos_diagnostico, rstandard
+)
+
+# Homocedasticidade
+
+testes_ncv <- lapply(
+  modelos_diagnostico, ncvTest
+)
+
+# Normalidade
+
+testes_shapiro <- lapply(
+  residuos_pad_sensibilidade, shapiro.test
+)
+
+# Tabela comparativa
+
+comparacao_pressupostos <- data.frame(
+  Media_residuos = sapply(
+    residuos_sensibilidade, mean
+  ),
+  
+  NCV_estatistica = sapply(
+    testes_ncv, "[[", "ChiSquare"
+  ),
+  
+  NCV_p = sapply(
+    testes_ncv, "[[", "p"
+  ),
+  
+  Shapiro_W = sapply(
+    testes_shapiro, "[[", "statistic"
+  ),
+  
+  Shapiro_p = sapply(
+    testes_shapiro, "[[", "p.value"
+  )
+)
+
+signif(comparacao_pressupostos, 5)
+
+# 14.4.2. Residuos vs. valores ajustados
+
+par(mfrow = c(1, 2))
+
+plot(fitted(modelo_sem_todos),
+     residuals(modelo_sem_todos),
+     main = "VIF6 - Sem todos",
+     xlab = "Valores ajustados",
+     ylab = "Residuos",
+     pch = 19, col = cor_pontos)
+
+abline(h = 0, col = "red")
+
+plot(fitted(modelo_alt_sem_todos),
+     residuals(modelo_alt_sem_todos),
+     main = "VIF10 - Sem todos",
+     xlab = "Valores ajustados",
+     ylab = "Residuos",
+     pch = 19, col = cor_pontos)
+
+abline(h = 0, col = "red")
+
+par(mfrow = c(1, 1))
+
+# 14.4.3. Normalidade
+
+par(mfrow = c(1, 2))
+
+qqnorm(rstandard(modelo_sem_todos),
+       main = "QQplot - VIF6 Sem todos",
+       pch = 19, col = cor_pontos)
+
+qqline(rstandard(modelo_sem_todos),
+       col = "red")
+
+qqnorm(rstandard(modelo_alt_sem_todos),
+       main = "QQplot - VIF10 Sem todos",
+       pch = 19, col = cor_pontos)
+
+qqline(rstandard(modelo_alt_sem_todos),
+       col = "red")
+
+par(mfrow = c(1, 1))
+
+# 14.4.4. Independencia
+
+ordem_sem_todos <- order(
+  dados_sem_todos$hospital,
+  dados_sem_todos$ano,
+  as.numeric(as.character(dados_sem_todos$mes))
+)
+
+limites_sem_todos <- cumsum(
+  table(dados_sem_todos$hospital)
+)
+
+par(mfrow = c(1, 2))
+
+plot(rstandard(modelo_sem_todos)[ordem_sem_todos],
+     main = "VIF6 - Sem todos",
+     xlab = "Ordem das observacoes",
+     ylab = "Residuos padronizados",
+     pch = 19, col = cor_pontos)
+
+abline(h = 0, col = "red")
+abline(v = limites_sem_todos + 0.5,
+       col = "grey", lty = 3)
+
+plot(rstandard(modelo_alt_sem_todos)[ordem_sem_todos],
+     main = "VIF10 - Sem todos",
+     xlab = "Ordem das observacoes",
+     ylab = "Residuos padronizados",
+     pch = 19, col = cor_pontos)
+
+abline(h = 0, col = "red")
+abline(v = limites_sem_todos + 0.5,
+       col = "grey", lty = 3)
+
+par(mfrow = c(1, 1))
+
+# 14.4.6. Conclusao da reavaliacao dos pressupostos
+
+# A exclusao das observacoes investigadas
+# nao resolve os problemas identificados
+# na analise inicial dos residuos.
+
+# A heterocedasticidade e os desvios da
+# normalidade persistem em todos os cenarios.
+
+# A media condicional nula continua questionavel
+# e a avaliacao da independencia e inconclusiva.
+
+# Os problemas identificados nao parecem resultar
+# exclusivamente das observacoes investigadas.
+
+# Justifica-se, assim, testar uma reformulacao
+# dos modelos, em vez de continuar a excluir
+# observacoes com base em criterios estatisticos.
+
+# 14.5. Transformacao e reformulacao dos modelos
+
+# 14.5.1. Transformacao logaritmica da resposta
+
+# Verificar os valores da resposta
+
+range(dados_modelo$demora_media)
+
+sum(dados_modelo$demora_media == 0)
+
+# Familia VIF6
+
+modelo_log <- update(
+  modelo_contextual,
+  log(1 + demora_media) ~ .
+)
+
+summary(modelo_log)
+
+# Familia VIF10
+
+modelo_alt_log <- update(
+  modelo_contextual_alternativo,
+  log(1 + demora_media) ~ .
+)
+
+summary(modelo_alt_log)
+
+# 14.5.2. Comparacao dos pressupostos
+
+modelos_transformacao <- list(
+  VIF6_Original = modelo_contextual,
+  VIF6_Log = modelo_log,
+  VIF10_Original = modelo_contextual_alternativo,
+  VIF10_Log = modelo_alt_log
+)
+
+testes_ncv_log <- lapply(
+  modelos_transformacao, ncvTest
+)
+
+residuos_pad_log <- lapply(
+  modelos_transformacao, rstandard
+)
+
+testes_shapiro_log <- lapply(
+  residuos_pad_log, shapiro.test
+)
+
+comparacao_transformacao <- data.frame(
+  NCV_estatistica = sapply(
+    testes_ncv_log, "[[", "ChiSquare"
+  ),
+  
+  NCV_p = sapply(
+    testes_ncv_log, "[[", "p"
+  ),
+  
+  Shapiro_W = sapply(
+    testes_shapiro_log, "[[", "statistic"
+  ),
+  
+  Shapiro_p = sapply(
+    testes_shapiro_log, "[[", "p.value"
+  )
+)
+
+signif(comparacao_transformacao, 5)
+
+# 14.5.3. Analise grafica dos modelos transformados
+
+par(mfrow = c(2, 2))
+
+# Familia VIF6
+
+plot(fitted(modelo_log),
+     residuals(modelo_log),
+     main = "Residuos - VIF6 Log",
+     xlab = "Valores ajustados",
+     ylab = "Residuos",
+     pch = 19, col = cor_pontos)
+
+abline(h = 0, col = "red")
+
+qqnorm(rstandard(modelo_log),
+       main = "QQplot - VIF6 Log",
+       pch = 19, col = cor_pontos)
+
+qqline(rstandard(modelo_log), col = "red")
+
+
+# Familia VIF10
+
+plot(fitted(modelo_alt_log),
+     residuals(modelo_alt_log),
+     main = "Residuos - VIF10 Log",
+     xlab = "Valores ajustados",
+     ylab = "Residuos",
+     pch = 19, col = cor_pontos)
+
+abline(h = 0, col = "red")
+
+qqnorm(rstandard(modelo_alt_log),
+       main = "QQplot - VIF10 Log",
+       pch = 19, col = cor_pontos)
+
+qqline(rstandard(modelo_alt_log), col = "red")
+
+par(mfrow = c(1, 1))
+
+# 14.5.5. Transformacao logaritmica sem adicao de 1
+
+# Familia VIF6
+
+modelo_ln <- update(
+  modelo_contextual,
+  log(demora_media) ~ .
+)
+
+summary(modelo_ln)
+
+# Familia VIF10
+
+modelo_alt_ln <- update(
+  modelo_contextual_alternativo,
+  log(demora_media) ~ .
+)
+
+summary(modelo_alt_ln)
+
+# 14.5.6. Comparacao das transformacoes
+
+modelos_transformacao$VIF6_Ln <- modelo_ln
+
+modelos_transformacao$VIF10_Ln <- modelo_alt_ln
+
+testes_ncv_log <- lapply(
+  modelos_transformacao, ncvTest
+)
+
+residuos_pad_log <- lapply(
+  modelos_transformacao, rstandard
+)
+
+testes_shapiro_log <- lapply(
+  residuos_pad_log, shapiro.test
+)
+
+comparacao_transformacao <- data.frame(
+  NCV_estatistica = sapply(
+    testes_ncv_log, "[[", "ChiSquare"
+  ),
+  
+  NCV_p = sapply(
+    testes_ncv_log, "[[", "p"
+  ),
+  
+  Shapiro_W = sapply(
+    testes_shapiro_log, "[[", "statistic"
+  ),
+  
+  Shapiro_p = sapply(
+    testes_shapiro_log, "[[", "p.value"
+  )
+)
+
+signif(comparacao_transformacao, 5)
+
+# 14.5.7. Analise grafica
+
+par(mfrow = c(2, 2))
+
+# Familia VIF6
+
+plot(fitted(modelo_ln),
+     residuals(modelo_ln),
+     main = "Residuos - VIF6 Ln",
+     xlab = "Valores ajustados",
+     ylab = "Residuos",
+     pch = 19, col = cor_pontos)
+
+abline(h = 0, col = "red")
+
+qqnorm(rstandard(modelo_ln),
+       main = "QQplot - VIF6 Ln",
+       pch = 19, col = cor_pontos)
+
+qqline(rstandard(modelo_ln), col = "red")
+
+# Familia VIF10
+
+plot(fitted(modelo_alt_ln),
+     residuals(modelo_alt_ln),
+     main = "Residuos - VIF10 Ln",
+     xlab = "Valores ajustados",
+     ylab = "Residuos",
+     pch = 19, col = cor_pontos)
+
+abline(h = 0, col = "red")
+
+qqnorm(rstandard(modelo_alt_ln),
+       main = "QQplot - VIF10 Ln",
+       pch = 19, col = cor_pontos)
+
+qqline(rstandard(modelo_alt_ln), col = "red")
+
+par(mfrow = c(1, 1))
+
+# 14.5.8. Conclusao das transformacoes
+
+# Ambas as transformacoes logaritmicas apresentam
+# melhorias relativamente a normalidade dos residuos.
+
+# A transformacao log(demora_media) apresenta
+# resultados ligeiramente superiores na normalidade,
+# mas menos favoraveis na homocedasticidade.
+
+# A transformacao log(1 + demora_media) apresenta
+# um melhor equilibrio entre os dois pressupostos.
+
+# Na familia VIF6, o teste ncvTest deixa de
+# rejeitar a hipotese de variancia constante.
+
+# Optou-se provisoriamente pela transformacao
+# log(1 + demora_media) em ambas as familias.
+
+# A transformacao nao altera a multicolinearidade,
+# uma vez que os preditores e a amostra se mantem.
+
+# Persistem limitacoes relativamente a normalidade,
+# media condicional nula e independencia dos erros.
+
+# 14.6. Reavaliacao dos modelos transformados
+
+# 14.6.1. Outliers e influencia
+
+# Familia VIF6
+
+residuos_pad_log_vif6 <- rstandard(modelo_log)
+
+outliers_log <- which(abs(residuos_pad_log_vif6) >= 3)
+
+cook_log <- cooks.distance(modelo_log)
+
+dff_log <- dffits(modelo_log)
+
+influentes_dff_log <- which(abs(dff_log) > limite_dff)
+
+
+# Familia VIF10
+
+residuos_pad_log_vif10 <- rstandard(modelo_alt_log)
+
+outliers_alt_log <- which(abs(residuos_pad_log_vif10) >= 3)
+
+cook_alt_log <- cooks.distance(modelo_alt_log)
+
+dff_alt_log <- dffits(modelo_alt_log)
+
+influentes_dff_alt_log <- which(
+  abs(dff_alt_log) > limite_dff_alt
+)
+
+comparacao_diagnostico_log <- data.frame(
+  Modelo = c(
+    "VIF6_Original", "VIF6_Log",
+    "VIF10_Original", "VIF10_Log"
+  ),
+  
+  Outliers = c(
+    length(outliers),
+    length(outliers_log),
+    length(outliers_alt),
+    length(outliers_alt_log)
+  ),
+  
+  Leverage = c(
+    length(alavanca),
+    length(alavanca),
+    length(alavanca_alt),
+    length(alavanca_alt)
+  ),
+  
+  Cook_maximo = c(
+    max(cook),
+    max(cook_log),
+    max(cook_alt),
+    max(cook_alt_log)
+  ),
+  
+  Cook_F = c(
+    sum(cook > limite_cook),
+    sum(cook_log > limite_cook),
+    sum(cook_alt > limite_cook_alt),
+    sum(cook_alt_log > limite_cook_alt)
+  ),
+  
+  DFFITS = c(
+    length(influentes_dff),
+    length(influentes_dff_log),
+    length(influentes_dff_alt),
+    length(influentes_dff_alt_log)
+  )
+)
+
+comparacao_diagnostico_log
+
+# 14.6.2. Observacoes prioritarias
+
+indices_investigar <- which(
+  dados_modelo$id %in% ids_investigar
+)
+
+comparacao_influencia_log <- data.frame(
+  ID = dados_modelo$id[indices_investigar],
+  
+  Residuo_VIF6 = residuos_padronizados[indices_investigar],
+  Residuo_VIF6_Log = residuos_pad_log_vif6[indices_investigar],
+  
+  Residuo_VIF10 = residuos_padronizados_alt[indices_investigar],
+  Residuo_VIF10_Log = residuos_pad_log_vif10[indices_investigar],
+  
+  Cook_VIF6 = cook[indices_investigar],
+  Cook_VIF6_Log = cook_log[indices_investigar],
+  
+  Cook_VIF10 = cook_alt[indices_investigar],
+  Cook_VIF10_Log = cook_alt_log[indices_investigar],
+  
+  DFFITS_VIF6 = dff[indices_investigar],
+  DFFITS_VIF6_Log = dff_log[indices_investigar],
+  
+  DFFITS_VIF10 = dff_alt[indices_investigar],
+  DFFITS_VIF10_Log = dff_alt_log[indices_investigar]
+)
+
+round(comparacao_influencia_log, 5)
+
+# 14.7. Analise de sensibilidade dos modelos transformados
+
+# 14.7.1. Estimacao dos modelos
+
+# Familia VIF6
+
+modelo_log_sem_ambos <- update(
+  modelo_log, data = dados_sem_ambos
+)
+
+modelo_log_sem_loures <- update(
+  modelo_log, data = dados_sem_loures
+)
+
+modelo_log_sem_todos <- update(
+  modelo_log, data = dados_sem_todos
+)
+
+# Familia VIF10
+
+modelo_alt_log_sem_ambos <- update(
+  modelo_alt_log, data = dados_sem_ambos
+)
+
+modelo_alt_log_sem_loures <- update(
+  modelo_alt_log, data = dados_sem_loures
+)
+
+modelo_alt_log_sem_todos <- update(
+  modelo_alt_log, data = dados_sem_todos
+)
+
+# 14.7.2. Comparacao dos coeficientes
+
+# Familia VIF6
+
+cbind(
+  Original = coef(modelo_log),
+  Sem_ambos = coef(modelo_log_sem_ambos),
+  Sem_loures = coef(modelo_log_sem_loures),
+  Sem_todos = coef(modelo_log_sem_todos)
+)
+
+# Familia VIF10
+
+cbind(
+  Original = coef(modelo_alt_log),
+  Sem_ambos = coef(modelo_alt_log_sem_ambos),
+  Sem_loures = coef(modelo_alt_log_sem_loures),
+  Sem_todos = coef(modelo_alt_log_sem_todos)
+)
+
+# 14.7.3. Comparacao global
+
+modelos_sensibilidade_log <- list(
+  VIF6_Log = modelo_log,
+  VIF6_Sem_ambos = modelo_log_sem_ambos,
+  VIF6_Sem_loures = modelo_log_sem_loures,
+  VIF6_Sem_todos = modelo_log_sem_todos,
+  
+  VIF10_Log = modelo_alt_log,
+  VIF10_Sem_ambos = modelo_alt_log_sem_ambos,
+  VIF10_Sem_loures = modelo_alt_log_sem_loures,
+  VIF10_Sem_todos = modelo_alt_log_sem_todos
+)
+
+resumos_sensibilidade_log <- lapply(
+  modelos_sensibilidade_log, summary
+)
+
+testes_ncv_sensibilidade_log <- lapply(
+  modelos_sensibilidade_log, ncvTest
+)
+
+residuos_sensibilidade_log <- lapply(
+  modelos_sensibilidade_log, rstandard
+)
+
+testes_shapiro_sensibilidade_log <- lapply(
+  residuos_sensibilidade_log, shapiro.test
+)
+
+cook_sensibilidade_log <- lapply(
+  modelos_sensibilidade_log, cooks.distance
+)
+
+comparacao_sensibilidade_log <- data.frame(
+  N = sapply(modelos_sensibilidade_log, nobs),
+  
+  R2_ajustado = sapply(
+    resumos_sensibilidade_log, "[[", "adj.r.squared"
+  ),
+  
+  QME = sapply(
+    resumos_sensibilidade_log, "[[", "sigma"
+  )^2,
+  
+  NCV_estatistica = sapply(
+    testes_ncv_sensibilidade_log, "[[", "ChiSquare"
+  ),
+  
+  NCV_p = sapply(
+    testes_ncv_sensibilidade_log, "[[", "p"
+  ),
+  
+  Shapiro_W = sapply(
+    testes_shapiro_sensibilidade_log, "[[", "statistic"
+  ),
+  
+  Shapiro_p = sapply(
+    testes_shapiro_sensibilidade_log, "[[", "p.value"
+  ),
+  
+  Cook_maximo = sapply(
+    cook_sensibilidade_log, max
+  )
+)
+
+signif(comparacao_sensibilidade_log, 6)
+
+# 14.7.4. Significancia dos preditores
+
+summary(modelo_log_sem_ambos)$coefficients
+summary(modelo_log_sem_loures)$coefficients
+summary(modelo_log_sem_todos)$coefficients
+
+summary(modelo_alt_log_sem_ambos)$coefficients
+summary(modelo_alt_log_sem_loures)$coefficients
+summary(modelo_alt_log_sem_todos)$coefficients
+
+# 14.8.1. Selecao dos modelos candidatos
+
+# Modelos com a amostra completa
+
+modelo_candidato <- modelo_log
+
+modelo_candidato_alternativo <- modelo_alt_log
+
+
+# Modelos com exclusao dos registos suspeitos
+
+modelo_candidato_filtrado <- modelo_log_sem_todos
+
+modelo_candidato_alternativo_filtrado <- modelo_alt_log_sem_todos
+
+
+# Lista dos quatro modelos candidatos
+
+modelos_candidatos <- list(
+  VIF6_Completo = modelo_candidato,
+  VIF10_Completo = modelo_candidato_alternativo,
+  VIF6_Filtrado = modelo_candidato_filtrado,
+  VIF10_Filtrado = modelo_candidato_alternativo_filtrado
+)
+
+sapply(modelos_candidatos, nobs)
+
+# Foram selecionados quatro modelos candidatos,
+# todos com a transformacao log(1 + demora_media).
+
+# Duas especificacoes correspondem a familia VIF6
+# e duas a familia VIF10.
+
+# Para cada familia, considera-se um modelo com
+# a amostra completa e outro com a exclusao
+# de dez observacoes com suspeitas de problemas
+# na qualidade dos dados.
+
+# A selecao destas observacoes fundamenta-se
+# na analise de outliers, leverage, influencia
+# e na investigacao dos valores originais.
+
+# A exclusao reduz substancialmente a influencia
+# maxima, mas nao melhora todos os pressupostos
+# e agrava alguns problemas de multicolinearidade.
+
+# Como nao foi possivel confirmar os erros
+# na fonte original, mantem-se ambas as amostras
+# como alternativas para a analise.
+
+# Os quatro modelos serao avaliados na etapa
+# de validacao.
+
+
+# 15. VALIDACAO DOS MODELOS
+
+# 15.1. Abordagem do conjunto de validacao
+
+# 15.1.1. Divisao da amostra
+
+set.seed(1)
+
+dim(dados_modelo)
+
+train <- sample(
+  nrow(dados_modelo),
+  round(0.7*nrow(dados_modelo))
+)
+
+length(train)
+
+nrow(dados_modelo[-train, ])
+
+# Indices de treino dos modelos filtrados
+
+train_filtrado <- train[
+  !dados_modelo$id[train] %in% ids_excluir
+]
+
+length(train_filtrado)
+
+# Registos removidos do treino
+
+dados_modelo$id[setdiff(train, train_filtrado)]
+
+# 15.1.2. Estimacao dos modelos
+
+# VIF6 Completo
+
+modelo_70_vif6 <- lm(
+  formula(modelo_candidato),
+  data = dados_modelo,
+  subset = train
+)
+
+# VIF10 Completo
+
+modelo_70_vif10 <- lm(
+  formula(modelo_candidato_alternativo),
+  data = dados_modelo,
+  subset = train
+)
+
+# VIF6 Filtrado
+
+modelo_70_vif6_filtrado <- lm(
+  formula(modelo_candidato_filtrado),
+  data = dados_modelo,
+  subset = train_filtrado
+)
+
+# VIF10 Filtrado
+
+modelo_70_vif10_filtrado <- lm(
+  formula(modelo_candidato_alternativo_filtrado),
+  data = dados_modelo,
+  subset = train_filtrado
+)
+
+# 15.1.3. Calculo do EQM
+
+# Variavel resposta transformada
+
+Y_log <- log(1 + dados_modelo$demora_media)
+
+# VIF6 Completo
+
+eqm_70_vif6 <- mean(
+  (Y_log - predict(modelo_70_vif6, dados_modelo))[-train]^2
+)
+
+# VIF10 Completo
+
+eqm_70_vif10 <- mean(
+  (Y_log - predict(modelo_70_vif10, dados_modelo))[-train]^2
+)
+
+# VIF6 Filtrado
+
+eqm_70_vif6_filtrado <- mean(
+  (Y_log - predict(modelo_70_vif6_filtrado, dados_modelo))[-train]^2
+)
+
+# VIF10 Filtrado
+
+eqm_70_vif10_filtrado <- mean(
+  (Y_log - predict(modelo_70_vif10_filtrado, dados_modelo))[-train]^2
+)
+
+# 15.1.4. Comparacao dos modelos
+
+comparacao_validacao_70 <- data.frame(
+  Modelo = c(
+    "VIF6_Completo",
+    "VIF10_Completo",
+    "VIF6_Filtrado",
+    "VIF10_Filtrado"
+  ),
+  
+  EQM = c(
+    eqm_70_vif6,
+    eqm_70_vif10,
+    eqm_70_vif6_filtrado,
+    eqm_70_vif10_filtrado
+  )
+)
+
+comparacao_validacao_70
+
+# 15.1.5. Conclusao da validacao aleatoria
+
+# A familia VIF6 apresenta menor EQM
+# relativamente a familia VIF10.
+
+# A filtragem dos registos suspeitos nao
+# melhora a capacidade preditiva nesta divisao.
+
+# As duas observacoes mais influentes ficaram
+# no conjunto de validacao comum aos modelos.
+
+# As diferencas entre os modelos completos
+# e filtrados sao reduzidas.
+
+# Optou-se por manter os quatro candidatos
+# para as restantes abordagens de validacao.
+
+# 15.2. Validacao cruzada - 5-fold
+
+# 15.2.1. Preparacao dos modelos
+
+dados_cv <- dados_modelo
+
+dados_cv$peso <- ifelse(
+  dados_cv$id %in% ids_excluir, 0, 1
+)
+
+table(dados_cv$peso)
+
+# VIF6 Completo
+
+modelo_cv_vif6 <- glm(
+  formula(modelo_candidato),
+  data = dados_cv
+)
+
+# VIF10 Completo
+
+modelo_cv_vif10 <- glm(
+  formula(modelo_candidato_alternativo),
+  data = dados_cv
+)
+
+# VIF6 Filtrado
+
+modelo_cv_vif6_filtrado <- glm(
+  formula(modelo_candidato_filtrado),
+  data = dados_cv,
+  weights = peso
+)
+
+# VIF10 Filtrado
+
+modelo_cv_vif10_filtrado <- glm(
+  formula(modelo_candidato_alternativo_filtrado),
+  data = dados_cv,
+  weights = peso
+)
+
+# 15.2.2. Validacao cruzada
+
+# VIF6 Completo
+
+set.seed(1)
+
+cv5_vif6 <- cv.glm(
+  dados_cv, modelo_cv_vif6, K = 5
+)
+
+cv5_vif6$delta
+
+
+# VIF10 Completo
+
+set.seed(1)
+
+cv5_vif10 <- cv.glm(
+  dados_cv, modelo_cv_vif10, K = 5
+)
+
+cv5_vif10$delta
+
+
+# VIF6 Filtrado
+
+set.seed(1)
+
+cv5_vif6_filtrado <- cv.glm(
+  dados_cv, modelo_cv_vif6_filtrado, K = 5
+)
+
+cv5_vif6_filtrado$delta
+
+
+# VIF10 Filtrado
+
+set.seed(1)
+
+cv5_vif10_filtrado <- cv.glm(
+  dados_cv, modelo_cv_vif10_filtrado, K = 5
+)
+
+cv5_vif10_filtrado$delta
+
+# 15.2.3. Comparacao dos modelos
+
+comparacao_cv5 <- data.frame(
+  Modelo = c(
+    "VIF6_Completo",
+    "VIF10_Completo",
+    "VIF6_Filtrado",
+    "VIF10_Filtrado"
+  ),
+  
+  EQM = c(
+    cv5_vif6$delta[1],
+    cv5_vif10$delta[1],
+    cv5_vif6_filtrado$delta[1],
+    cv5_vif10_filtrado$delta[1]
+  ),
+  
+  EQM_corrigido = c(
+    cv5_vif6$delta[2],
+    cv5_vif10$delta[2],
+    cv5_vif6_filtrado$delta[2],
+    cv5_vif10_filtrado$delta[2]
+  )
+)
+
+comparacao_cv5
+
+# 15.2.4. Comparacao das abordagens
+
+comparacao_validacao <- data.frame(
+  Modelo = comparacao_validacao_70$Modelo,
+  
+  EQM_70_30 = comparacao_validacao_70$EQM,
+  
+  EQM_CV5 = comparacao_cv5$EQM
+)
+
+comparacao_validacao
+
+# 15.2.5. Conclusao da validacao cruzada 5-fold
+
+# A familia VIF6 apresenta menor EQM
+# relativamente a familia VIF10.
+
+# A filtragem dos registos suspeitos provoca
+# um ligeiro aumento do EQM em ambas as familias.
+
+# As diferencas entre os modelos completos
+# e filtrados continuam a ser reduzidas.
+
+# A ordenacao dos modelos e consistente
+# com a obtida na validacao aleatoria 70/30.
+
+# Mantem-se os quatro modelos candidatos.
+
+# 15.3. Validacao cruzada - 10-fold
+
+# 15.3.1. Validacao cruzada
+
+# VIF6 Completo
+
+set.seed(1)
+
+cv10_vif6 <- cv.glm(
+  dados_cv, modelo_cv_vif6, K = 10
+)
+
+cv10_vif6$delta
+
+
+# VIF10 Completo
+
+set.seed(1)
+
+cv10_vif10 <- cv.glm(
+  dados_cv, modelo_cv_vif10, K = 10
+)
+
+cv10_vif10$delta
+
+
+# VIF6 Filtrado
+
+set.seed(1)
+
+cv10_vif6_filtrado <- cv.glm(
+  dados_cv, modelo_cv_vif6_filtrado, K = 10
+)
+
+cv10_vif6_filtrado$delta
+
+
+# VIF10 Filtrado
+
+set.seed(1)
+
+cv10_vif10_filtrado <- cv.glm(
+  dados_cv, modelo_cv_vif10_filtrado, K = 10
+)
+
+cv10_vif10_filtrado$delta
+
+# 15.3.2. Comparacao dos modelos
+
+comparacao_cv10 <- data.frame(
+  Modelo = c(
+    "VIF6_Completo",
+    "VIF10_Completo",
+    "VIF6_Filtrado",
+    "VIF10_Filtrado"
+  ),
+  
+  EQM = c(
+    cv10_vif6$delta[1],
+    cv10_vif10$delta[1],
+    cv10_vif6_filtrado$delta[1],
+    cv10_vif10_filtrado$delta[1]
+  ),
+  
+  EQM_corrigido = c(
+    cv10_vif6$delta[2],
+    cv10_vif10$delta[2],
+    cv10_vif6_filtrado$delta[2],
+    cv10_vif10_filtrado$delta[2]
+  )
+)
+
+comparacao_cv10
+
+# 15.3.3. Comparacao global
+
+comparacao_validacao$EQM_CV10 <- comparacao_cv10$EQM
+
+comparacao_validacao
+
+# 15.3.4. Conclusao das validacoes internas
+
+# A ordenacao dos quatro modelos manteve-se
+# identica nos tres metodos de validacao.
+
+# A familia VIF6 apresenta menor EQM
+# relativamente a familia VIF10.
+
+# A filtragem dos registos suspeitos nao
+# melhora a capacidade preditiva, mas tambem
+# nao provoca perdas expressivas.
+
+# As validacoes internas favorecem o VIF6
+# completo quanto a capacidade preditiva.
+
+# Mantem-se os quatro candidatos para
+# a validacao temporal com os dados de 2023.
+
+# 15.4. Validacao temporal - 2023
+
+# 15.4.1. Preparacao da amostra
+
+dim(dados_teste)
+
+table(dados_teste$ano)
+
+# Variaveis necessarias para os quatro modelos
+
+vars_validacao <- union(
+  all.vars(formula(modelo_candidato)),
+  all.vars(formula(modelo_candidato_alternativo))
+)
+
+vars_validacao
+
+# Valores omissos
+
+colSums(is.na(dados_teste[, vars_validacao]))
+
+# Selecionar observacoes completas
+
+dados_validacao_2023 <- dados_teste[
+  complete.cases(dados_teste[, vars_validacao]),
+]
+
+# Dimensao da amostra de validacao
+
+nrow(dados_teste)
+
+nrow(dados_validacao_2023)
+
+# 15.4.2. Previsoes na escala logaritmica
+
+# VIF6 Completo
+
+previsao_2023_vif6 <- predict(
+  modelo_candidato,
+  newdata = dados_validacao_2023
+)
+
+# VIF10 Completo
+
+previsao_2023_vif10 <- predict(
+  modelo_candidato_alternativo,
+  newdata = dados_validacao_2023
+)
+
+# VIF6 Filtrado
+
+previsao_2023_vif6_filtrado <- predict(
+  modelo_candidato_filtrado,
+  newdata = dados_validacao_2023
+)
+
+# VIF10 Filtrado
+
+previsao_2023_vif10_filtrado <- predict(
+  modelo_candidato_alternativo_filtrado,
+  newdata = dados_validacao_2023
+)
+
+# 15.4.3. Calculo do EQM
+
+Y_log_2023 <- log(
+  1 + dados_validacao_2023$demora_media
+)
+
+eqm_2023_vif6 <- mean(
+  (Y_log_2023 - previsao_2023_vif6)^2
+)
+
+eqm_2023_vif10 <- mean(
+  (Y_log_2023 - previsao_2023_vif10)^2
+)
+
+eqm_2023_vif6_filtrado <- mean(
+  (Y_log_2023 - previsao_2023_vif6_filtrado)^2
+)
+
+eqm_2023_vif10_filtrado <- mean(
+  (Y_log_2023 - previsao_2023_vif10_filtrado)^2
+)
+
+# 15.4.4. Comparacao global
+
+comparacao_validacao$EQM_2023 <- c(
+  eqm_2023_vif6,
+  eqm_2023_vif10,
+  eqm_2023_vif6_filtrado,
+  eqm_2023_vif10_filtrado
+)
+
+comparacao_validacao
+
+# 15.4.5. Valores observados vs. previstos
+
+par(mfrow = c(2, 2))
+
+limites_2023 <- range(
+  Y_log_2023,
+  previsao_2023_vif6,
+  previsao_2023_vif10,
+  previsao_2023_vif6_filtrado,
+  previsao_2023_vif10_filtrado
+)
+
+plot(Y_log_2023, previsao_2023_vif6,
+     main = "VIF6 Completo",
+     xlab = "Valores observados",
+     ylab = "Valores previstos",
+     xlim = limites_2023,
+     ylim = limites_2023,
+     pch = 19, col = cor_pontos)
+
+abline(a = 0, b = 1, col = "red")
+
+plot(Y_log_2023, previsao_2023_vif10,
+     main = "VIF10 Completo",
+     xlab = "Valores observados",
+     ylab = "Valores previstos",
+     xlim = limites_2023,
+     ylim = limites_2023,
+     pch = 19, col = cor_pontos)
+
+abline(a = 0, b = 1, col = "red")
+
+plot(Y_log_2023, previsao_2023_vif6_filtrado,
+     main = "VIF6 Filtrado",
+     xlab = "Valores observados",
+     ylab = "Valores previstos",
+     xlim = limites_2023,
+     ylim = limites_2023,
+     pch = 19, col = cor_pontos)
+
+abline(a = 0, b = 1, col = "red")
+
+plot(Y_log_2023, previsao_2023_vif10_filtrado,
+     main = "VIF10 Filtrado",
+     xlab = "Valores observados",
+     ylab = "Valores previstos",
+     xlim = limites_2023,
+     ylim = limites_2023,
+     pch = 19, col = cor_pontos)
+
+abline(a = 0, b = 1, col = "red")
+
+par(mfrow = c(1, 1))
+
+# 15.4.7. Retransformacao das previsoes
+
+# Z = log(1 + Y)
+# Y = exp(Z) - 1
+
+# VIF6 Completo
+
+previsao_original_vif6 <-
+  exp(previsao_2023_vif6) - 1
+
+# VIF10 Completo
+
+previsao_original_vif10 <-
+  exp(previsao_2023_vif10) - 1
+
+# VIF6 Filtrado
+
+previsao_original_vif6_filtrado <-
+  exp(previsao_2023_vif6_filtrado) - 1
+
+# VIF10 Filtrado
+
+previsao_original_vif10_filtrado <-
+  exp(previsao_2023_vif10_filtrado) - 1
+
+# 15.4.8. Erros na escala original
+
+Y_2023 <- dados_validacao_2023$demora_media
+
+eqm_original_vif6 <- mean(
+  (Y_2023 - previsao_original_vif6)^2
+)
+
+eqm_original_vif10 <- mean(
+  (Y_2023 - previsao_original_vif10)^2
+)
+
+eqm_original_vif6_filtrado <- mean(
+  (Y_2023 - previsao_original_vif6_filtrado)^2
+)
+
+eqm_original_vif10_filtrado <- mean(
+  (Y_2023 - previsao_original_vif10_filtrado)^2
+)
+
+comparacao_original_2023 <- data.frame(
+  Modelo = comparacao_validacao$Modelo,
+  
+  EQM = c(
+    eqm_original_vif6,
+    eqm_original_vif10,
+    eqm_original_vif6_filtrado,
+    eqm_original_vif10_filtrado
+  )
+)
+
+comparacao_original_2023$REQM <-
+  sqrt(comparacao_original_2023$EQM)
+
+comparacao_original_2023
+
+# 15.4.9. Previsao de referencia
+
+media_treino <- mean(dados_modelo$demora_media)
+
+eqm_referencia <- mean(
+  (Y_2023 - media_treino)^2
+)
+
+eqm_referencia
+
+sqrt(eqm_referencia)
+
+# Melhoria percentual face a referencia
+
+comparacao_original_2023$Melhoria_EQM <-
+  (1 - comparacao_original_2023$EQM /
+     eqm_referencia) * 100
+
+comparacao_original_2023
+
+# 15.5. Sintese da capacidade preditiva
+
+# 15.5.1. Comparacao global
+
+comparacao_validacao_final <- data.frame(
+  comparacao_validacao,
+  
+  EQM_2023_original =
+    comparacao_original_2023$EQM,
+  
+  REQM_2023_original =
+    comparacao_original_2023$REQM,
+  
+  Melhoria_EQM =
+    comparacao_original_2023$Melhoria_EQM
+)
+
+comparacao_validacao_final
+
+# 15.5.2. Comparacao grafica
+
+barplot(
+  as.matrix(comparacao_validacao[, -1]),
+  beside = TRUE,
+  names.arg = c("70/30", "5-fold", "10-fold", "2023"),
+  col = c("steelblue", "darkseagreen3",
+          "lightblue", "darkseagreen4"),
+  main = "Comparacao da capacidade preditiva",
+  ylab = "EQM",
+  ylim = c(0, 0.03),
+  legend.text = comparacao_validacao$Modelo,
+  args.legend = list(
+    x = "topright",
+    cex = 0.8,
+    bty = "n"
+  )
+)
+
+# 15.5.3. Conclusao da validacao dos modelos
+
+# A ordenacao dos quatro modelos manteve-se
+# identica nos quatro metodos de validacao.
+
+# A familia VIF6 apresenta sistematicamente
+# menor erro de previsao que a familia VIF10.
+
+# A filtragem dos registos suspeitos nao
+# melhora a capacidade preditiva, embora
+# as diferencas sejam reduzidas.
+
+# Na validacao temporal, foram utilizadas
+# 410 das 527 observacoes disponiveis em 2023.
+
+# Na escala original da resposta, todos os
+# modelos apresentam uma reducao do EQM
+# superior a 30% face ao modelo de referencia.
+
+# O VIF6 completo apresenta a maior reducao
+# do EQM, correspondente a 35.09%.
+
+# Os modelos apresentam dificuldades na
+# previsao dos valores extremos da resposta.
+
+# As validacoes internas apresentam limitacoes
+# devido a selecao previa dos modelos e a
+# existencia de observacoes repetidas por hospital.
+
+# A retransformacao foi realizada sem correcao
+# do vies associado a transformacao logaritmica.
+
+# A validacao temporal utiliza os valores
+# observados dos preditores em 2023, tratando-se
+# de uma avaliacao preditiva condicional.
+
+# Os resultados favorecem o VIF6 completo
+# relativamente a capacidade preditiva.
+
+
+# 16. SELECAO E INTERPRETACAO DO MODELO FINAL
+
+# 16.1. Comparacao global dos candidatos
+
+resumos_candidatos <- lapply(
+  modelos_candidatos, summary
+)
+
+vif_candidatos <- lapply(
+  modelos_candidatos, vif
+)
+
+ncv_candidatos <- lapply(
+  modelos_candidatos, ncvTest
+)
+
+shapiro_candidatos <- lapply(
+  lapply(modelos_candidatos, rstandard),
+  shapiro.test
+)
+
+cook_candidatos <- lapply(
+  modelos_candidatos, cooks.distance
+)
+
+comparacao_final <- data.frame(
+  N = sapply(modelos_candidatos, nobs),
+  
+  Preditores =
+    sapply(modelos_candidatos, nobs) -
+    sapply(modelos_candidatos, df.residual) - 1,
+  
+  R2_ajustado = sapply(
+    resumos_candidatos, "[[", "adj.r.squared"
+  ),
+  
+  QME = sapply(
+    resumos_candidatos, "[[", "sigma"
+  )^2,
+  
+  VIF_maximo = sapply(vif_candidatos, max),
+  
+  NCV_p = sapply(ncv_candidatos, "[[", "p"),
+  
+  Shapiro_W = sapply(
+    shapiro_candidatos, "[[", "statistic"
+  ),
+  
+  Cook_maximo = sapply(cook_candidatos, max),
+  
+  EQM_70_30 = comparacao_validacao$EQM_70_30,
+  
+  EQM_CV5 = comparacao_validacao$EQM_CV5,
+  
+  EQM_CV10 = comparacao_validacao$EQM_CV10,
+  
+  EQM_2023 = comparacao_validacao$EQM_2023,
+  
+  EQM_2023_original =
+    comparacao_original_2023$EQM,
+  
+  REQM_2023_original =
+    comparacao_original_2023$REQM
+)
+
+signif(comparacao_final, 6)
+
+# 16.2. Selecao do modelo final
+
+modelo_final <- modelo_candidato_alternativo_filtrado
+modelo_final_sensibilidade <- modelo_candidato_alternativo
+
+# 16.3. Caracterizacao do modelo final
+
+formula(modelo_final)
+
+summary(modelo_final)
+
+anova(modelo_final)
+
+coef(modelo_final)
+
+confint(modelo_final)
+
+AIC(modelo_final)
+
+BIC(modelo_final)
+
+sort(vif(modelo_final), decreasing = TRUE)
+
+nobs(modelo_final)
+
+# 16.4. Interpretacao dos coeficientes
+
+coeficientes_final <- coef(modelo_final)[-1]
+
+interpretacao_coeficientes <- data.frame(
+  Coeficiente = coeficientes_final,
+  
+  Efeito_multiplicativo =
+    exp(coeficientes_final),
+  
+  Variacao_percentual =
+    (exp(coeficientes_final) - 1) * 100
+)
+
+signif(interpretacao_coeficientes, 6)
+
+# 16.5. Interpretacao substantiva dos preditores
+
+# 16.5.1. Incrementos considerados
+
+incrementos <- c(
+  cirurgias_ambulatorio = 100,
+  medicos_internos = 10,
+  tss = 10,
+  at = 10,
+  outros = 10,
+  camas_cirurgicas = 10,
+  camas_medicas = 10,
+  doentes_saidos_cirurgica = 100,
+  doentes_saidos_outras = 100,
+  dias_internamento_medica = 100,
+  dias_internamento_outras = 100,
+  ano = 1
+)
+
+interpretacao_final <- data.frame(
+  Coeficiente = coeficientes_final,
+  
+  Incremento =
+    incrementos[names(coeficientes_final)],
+  
+  Variacao_percentual =
+    (exp(coeficientes_final *
+           incrementos[names(coeficientes_final)]) - 1) * 100
+)
+
+signif(interpretacao_final, 6)
+
+# 16.6. Comparacao com o modelo de sensibilidade
+
+# 16.6.1. Estabilidade dos coeficientes
+
+coef_sensibilidade <-
+  coef(modelo_final_sensibilidade)[-1]
+
+comparacao_coef_final <- data.frame(
+  Filtrado = coeficientes_final,
+  
+  Completo = coef_sensibilidade,
+  
+  Variacao_magnitude =
+    (abs(coef_sensibilidade) /
+       abs(coeficientes_final) - 1) * 100,
+  
+  Mesmo_sinal =
+    sign(coeficientes_final) ==
+    sign(coef_sensibilidade)
+)
+
+# A variacao da magnitude e calculada tomando
+# o modelo filtrado como referencia.
+
+comparacao_coef_final
+
+
+# 16.6.2. Estabilidade da significancia estatistica
+
+comparacao_significancia_final <- data.frame(
+  Valor_p_filtrado =
+    summary(modelo_final)$coefficients[-1, 4],
+  
+  Valor_p_completo =
+    summary(modelo_final_sensibilidade)$coefficients[-1, 4]
+)
+
+comparacao_significancia_final$Significativo_filtrado <-
+  comparacao_significancia_final$Valor_p_filtrado < 0.05
+
+comparacao_significancia_final$Significativo_completo <-
+  comparacao_significancia_final$Valor_p_completo < 0.05
+
+comparacao_significancia_final
+
+# 16.7. CONCLUSAO GERAL
+
+# O presente estudo teve como objetivo identificar
+# os fatores associados a variabilidade da demora
+# media antes da cirurgia, considerando os dados
+# hospitalares na granularidade Hospital-Mes.
+
+# Ao longo do procedimento de modelacao, foram
+# avaliadas diferentes especificacoes de modelos
+# de regressao linear simples e multipla.
+
+# A selecao dos preditores considerou a qualidade
+# do ajustamento, a significancia estatistica,
+# a multicolinearidade e a parcimonia dos modelos.
+
+# Foram ainda avaliadas variaveis contextuais,
+# interacoes entre preditores e a influencia
+# do periodo pandemico.
+
+# A analise dos pressupostos revelou limitacoes
+# que motivaram a transformacao logaritmica
+# da variavel resposta, log(1 + demora_media).
+
+# Esta transformacao permitiu melhorar os
+# diagnosticos dos residuos, embora nao tenha
+# resolvido integralmente as violacoes
+# dos pressupostos.
+
+# A identificacao de outliers, observacoes
+# com elevado leverage e observacoes influentes
+# motivou uma investigacao da qualidade
+# dos registos originais.
+
+# Foram identificados dez registos com indicios
+# de inconsistencias, cuja exclusao foi avaliada
+# atraves de uma analise de sensibilidade.
+
+# A exclusao destes registos representa uma
+# decisao metodologica fundamentada nos indicios
+# encontrados, e nao na confirmacao definitiva
+# da existencia de erros nos dados.
+
+# Foram comparados quatro modelos candidatos,
+# considerando duas especificacoes de preditores
+# e duas alternativas de tratamento dos dados.
+
+# A capacidade preditiva foi avaliada atraves
+# da divisao aleatoria 70/30, da validacao
+# cruzada 5-fold e 10-fold e da validacao
+# temporal com os dados de 2023.
+
+# Embora o VIF6 Completo tenha apresentado
+# a melhor capacidade preditiva, optou-se
+# pela familia VIF10, privilegiando a parcimonia,
+# a reducao da multicolinearidade e a
+# interpretabilidade dos coeficientes.
+
+# Dentro da familia VIF10, selecionou-se
+# o modelo VIF10 Filtrado como modelo final,
+# privilegiando a qualidade dos dados e a
+# reducao da influencia dos registos suspeitos.
+
+# A filtragem permitiu reduzir a distancia
+# de Cook maxima de 0.91219 para 0.06147,
+# correspondendo a uma reducao de aproximadamente
+# 93.26% da influencia individual maxima
+# medida por este indicador.
+
+# Em contrapartida, verificou-se um agravamento
+# da multicolinearidade relativamente ao
+# VIF10 Completo, passando o VIF maximo
+# de 15.96 para 21.74.
+
+# O modelo final possui 3353 observacoes
+# e 12 preditores, apresentando um R2 de
+# 41.64% e um R2 ajustado de 41.43%,
+# na escala transformada da resposta.
+
+# Todos os preditores apresentam significancia
+# estatistica individual convencional ao
+# nivel de significancia de 5%, embora
+# a validade da inferencia esteja condicionada
+# pelas violacoes dos pressupostos.
+
+# Na validacao temporal, foram utilizadas
+# 410 das 527 observacoes disponiveis em 2023.
+
+# Na escala original da resposta, o modelo
+# apresentou um EQM de 0.090320 e um
+# REQM de aproximadamente 0.3005 dias.
+
+# O EQM foi aproximadamente 30.52% inferior
+# ao da previsao de referencia, baseada
+# na media observada na amostra de treino.
+
+# A filtragem provocou um aumento de apenas
+# 0.64% no EQM de 2023, relativamente
+# ao VIF10 Completo, representando uma
+# perda reduzida de capacidade preditiva.
+
+# O VIF10 Completo foi mantido como modelo
+# complementar de sensibilidade, permitindo
+# avaliar o impacto da exclusao dos
+# registos suspeitos nas conclusoes.
+
+# A analise de sensibilidade demonstrou
+# estabilidade dos sinais e da significancia
+# estatistica convencional dos 12 preditores.
+
+# Contudo, foram identificadas alteracoes
+# relevantes na magnitude de alguns coeficientes,
+# particularmente nas camas medicas, nos
+# dias de internamento medico e nos
+# doentes saidos de outras especialidades.
+
+# Os resultados evidenciam associacoes entre
+# a demora media antes da cirurgia e fatores
+# relacionados com a atividade cirurgica,
+# os recursos humanos, a capacidade hospitalar,
+# a atividade de internamento e a evolucao temporal.
+
+# Persistem limitacoes relacionadas com a
+# heterocedasticidade, a normalidade dos residuos,
+# a multicolinearidade, a qualidade dos dados
+# e a possivel dependencia entre observacoes
+# pertencentes ao mesmo hospital.
+
+# A interpretacao dos coeficientes deve ainda
+# considerar a transformacao da resposta,
+# uma vez que as variacoes percentuais estimadas
+# se referem a media geometrica condicional
+# de 1 + demora_media.
+
+# As validacoes internas podem apresentar
+# algum otimismo devido a selecao previa
+# das especificacoes e a estrutura dos dados.
+
+# A validacao temporal representa uma avaliacao
+# preditiva condicionada ao conhecimento dos
+# preditores observados em 2023, tendo os seus
+# resultados sido considerados na escolha final.
+
+# Em conclusao, o modelo VIF10 Filtrado
+# representa um compromisso entre a capacidade
+# explicativa, a capacidade preditiva,
+# a parcimonia, a interpretabilidade e
+# a qualidade dos dados utilizados.
