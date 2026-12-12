@@ -1,0 +1,415 @@
+---
+title: "Hospital–Ano | Validação temporal"
+subtitle: "Demora média antes da cirurgia · SNS · 2018–2023"
+lang: pt-PT
+output:
+  html_document:
+    toc: true
+    toc_depth: 1
+    self_contained: true
+    highlight: null
+    mathjax: null
+---
+
+```{r configuracao, include=FALSE}
+options(OutDec = ",", knitr.kable.NA = "—")
+# O HTML destaca os resultados. O código de cada cálculo fica neste Rmd.
+knitr::opts_chunk$set(echo = FALSE, fig.align = "center", out.width = "100%")
+```
+
+<style>
+body {color: #193247; font-size: 16px; line-height: 1.55;}
+h1.title {font-size: 32px; color: #123954;}
+h1 {font-size: 25px; margin-top: 1.5em; color: #123954;}
+h2 {font-size: 20px; margin-top: 1.35em;}
+a, summary {color: #046c70;}
+#TOC ul {display: flex; flex-wrap: wrap; gap: 5px 22px; list-style: none; padding: 12px 0; border-top: 1px solid #d5e0e5; border-bottom: 1px solid #d5e0e5; margin: 20px 0; font-size: 15px;}
+summary {cursor: pointer; font-weight: 600; padding: 6px 0;}
+details {margin: 12px 0;}
+blockquote {border-left: 4px solid #087c78; background: #edf7f6; font-size: 16px;}
+table {font-size: 14px; font-variant-numeric: tabular-nums;}
+th {background-color: #edf3f7;}
+th[align="right"] {text-align: right;}
+.tabela {overflow-x: auto;}
+.tabela table {white-space: nowrap;}
+@media (max-width: 630px) {
+  table {display: block; overflow-x: auto; font-size: 13px;}
+  code {overflow-wrap: anywhere; white-space: normal;}
+  h1.title {font-size: 26px;}
+}
+</style>
+
+**Quanto ganhamos ao usar a regressão em vez de atribuir a média a todos os hospitais ou repetir o valor de cada hospital no ano anterior?**
+
+> A regressão teve menor erro do que a média do treino nos seis anos avaliados. Superou a repetição do ano anterior de 2019 a 2022. No teste final de 2023, repetir 2022 foi a opção mais precisa das três. Usámos a raiz do erro quadrático médio (REQM) para esta comparação.
+
+# Treino e teste
+
+Cada linha representa um hospital num ano. Reservámos **2023** para o teste final. Usámos os dados até 2022 para escolher os seis preditores e ajustar o modelo. A análise começa com essa escolha já feita.
+
+## Dados e histórico de cada hospital
+
+Para estimar a demora de 2023, por exemplo, procurámos o valor de 2022 no mesmo hospital. A variação recente é a diferença entre 2022 e 2021. Se apenas conhecíamos 2022, atribuímos zero à variação para manter o hospital na análise. Isso não significa que a demora tenha ficado estável.
+
+```{r dados-anuais}
+# O ficheiro pode ser lido a partir da raiz do projeto ou da pasta deste Rmd.
+ficheiro <- "data/analise/hospital_ano/hospital_ano.csv"
+if (!file.exists(ficheiro)) {
+  ficheiro <- file.path("..", "..", ficheiro)
+}
+
+base <- read.csv(ficheiro, fileEncoding = "UTF-8-BOM", check.names = FALSE)
+dados <- data.frame(
+  instituicao_id = base$instituicao_id,
+  instituicao = base$instituicao,
+  ano = base$ano,
+  demora_media = base$demora_media_antes_da_cirurgia,
+  tss = base$tss,
+  doentes_saidos_cirurgica = base[["doentes_saidos_Especialidade Cirurgica"]],
+  dias_internamento_cirurgica = base[["dias_de_internamento_Especialidade Cirurgica"]]
+)
+dados <- subset(dados, ano >= 2015 & ano <= 2023 & !is.na(demora_media))
+```
+
+```{r historico}
+# Procuramos os anos exatos antes de excluir linhas com preditores em falta.
+chave <- paste(dados$instituicao_id, dados$ano)
+um_ano <- match(paste(dados$instituicao_id, dados$ano - 1), chave)
+dois_anos <- match(paste(dados$instituicao_id, dados$ano - 2), chave)
+
+dados$demora_media_anterior <- dados$demora_media[um_ano]
+dados$tendencia_disponivel <- dados$demora_media_anterior - dados$demora_media[dois_anos]
+dados$tendencia_disponivel[is.na(dois_anos)] <- 0
+dados$ano_centrado <- dados$ano - 2016
+```
+
+## Modelo avaliado
+
+Usámos o número de técnicos superiores de saúde, as saídas e os dias de internamento da especialidade cirúrgica, a demora anterior, a variação recente e o ano. A demora mantém-se em dias. O nome `modelo_10` vem do limite de 10% de omissos usado na seleção de preditores.
+
+```{r ajuste-final}
+formula_final <- demora_media ~ tss + doentes_saidos_cirurgica +
+  dias_internamento_cirurgica + demora_media_anterior +
+  tendencia_disponivel + ano_centrado
+
+# Exigimos apenas as colunas da fórmula final para avaliar cada hospital.
+colunas_modelo <- all.vars(formula_final)
+amostra <- dados[complete.cases(dados[colunas_modelo]), ]
+dados_10 <- subset(amostra, ano < 2023)
+avaliados_2023 <- subset(amostra, ano == 2023)
+modelo_10 <- lm(formula_final, data = dados_10)
+
+elegiveis_2023 <- subset(dados, ano == 2023)
+amostras <- data.frame(
+  periodo = c("Treino até 2022", "Teste de 2023"),
+  com_demora = c(sum(dados$ano < 2023), nrow(elegiveis_2023)),
+  completos = c(nrow(dados_10), nrow(avaliados_2023)),
+  hospitais = c(length(unique(dados_10$instituicao_id)), nrow(avaliados_2023))
+)
+knitr::kable(amostras, col.names = c("Período", "Pares com demora", "Pares usados", "Hospitais usados"))
+```
+
+O histórico começa em 2015. As primeiras linhas que entram no ajuste são de 2016, porque precisamos da demora anterior. Em 2023, oito das 43 instituições com demora observada ficaram de fora por falta de dados de pessoal ou de internamento. Os três métodos foram avaliados nas mesmas 35 instituições.
+
+<details>
+<summary>Ver os dados em falta nas oito instituições de 2023</summary>
+
+```{r omissos-2023}
+excluidos <- elegiveis_2023[!complete.cases(elegiveis_2023[colunas_modelo]), ]
+faltas <- data.frame(
+  hospital = excluidos$instituicao,
+  tss = is.na(excluidos$tss),
+  saidas = is.na(excluidos$doentes_saidos_cirurgica),
+  dias = is.na(excluidos$dias_internamento_cirurgica)
+)
+faltas[-1] <- lapply(faltas[-1], function(x) ifelse(x, "Em falta", ""))
+knitr::kable(faltas, row.names = FALSE,
+             col.names = c("Instituição", "Técnicos", "Saídas", "Dias de internamento"))
+```
+
+</details>
+
+# Validação temporal
+
+O valor que tentamos estimar num ano entra como preditor no ano seguinte. Se dividíssemos as linhas ao acaso, poderíamos usar 2022 no treino para avaliar 2021 e, assim, incluir no treino a própria demora de 2021. Por isso, respeitámos a ordem dos anos.
+
+Para avaliar 2018, ajustámos a regressão com os anos anteriores. Para avaliar 2019, acrescentámos 2018 ao treino e voltámos a estimar os coeficientes. Repetimos o processo até 2022. Em cada ano comparámos a regressão com duas previsões simples para os mesmos hospitais.
+
+- **Média do treino** — atribuir a todos os hospitais a média dos pares usados no ajuste desse ano.
+- **Ano anterior** — repetir a última demora anual observada no próprio hospital.
+
+Os resultados de 2018 a 2022 são retrospetivos, porque esses anos também ajudaram a escolher a fórmula. Em 2023 aplicámos diretamente o modelo já ajustado até 2022.
+
+```{r previsoes-anuais}
+anos_teste <- 2018:2023
+previsoes <- data.frame()
+amostra_anual <- data.frame()
+desempenho <- data.frame()
+cobertura <- data.frame()
+
+for (ano_teste in anos_teste) {
+  historico <- subset(dados_10, ano < ano_teste)
+
+  if (ano_teste == 2023) {
+    teste <- avaliados_2023
+    ajuste <- modelo_10
+  } else {
+    teste <- subset(dados_10, ano == ano_teste)
+    ajuste <- lm(formula_final, data = historico)
+  }
+
+  amostra_anual <- rbind(amostra_anual, data.frame(
+    ano = ano_teste, treino = nrow(historico), avaliados = nrow(teste)
+  ))
+
+  # Um erro positivo indica que a previsão ficou abaixo do valor observado.
+  observado <- teste$demora_media
+  previsao <- predict(ajuste, newdata = teste, se.fit = TRUE)
+  estimado <- previsao$fit
+  media_treino <- mean(historico$demora_media)
+  erros <- data.frame(
+    Modelo = observado - estimado,
+    Media = observado - media_treino,
+    Anterior = observado - teste$demora_media_anterior
+  )
+
+  # O intervalo de previsão inclui a incerteza do ajuste e a variação residual.
+  desvio <- sqrt(previsao$se.fit^2 + sigma(ajuste)^2)
+  margem_50 <- qt(0.75, previsao$df) * desvio
+  margem_80 <- qt(0.90, previsao$df) * desvio
+  margem_95 <- qt(0.975, previsao$df) * desvio
+  distancia <- abs(erros$Modelo)
+
+  faixa <- rep("Fora dos 95%", nrow(teste))
+  faixa[distancia <= margem_95] <- "95%"
+  faixa[distancia <= margem_80] <- "80%"
+  faixa[distancia <= margem_50] <- "50%"
+
+  # Guardamos o resultado de cada hospital antes de resumir o ano.
+  melhor <- names(erros)[apply(abs(erros), 1, which.min)]
+  previsoes <- rbind(previsoes, data.frame(
+    ano = ano_teste, instituicao = teste$instituicao,
+    real = observado, estimado = estimado,
+    inferior_95 = estimado - margem_95, superior_95 = estimado + margem_95,
+    media_historica = media_treino, ano_anterior = teste$demora_media_anterior,
+    erro = erros$Modelo, distancia_padronizada = distancia / desvio,
+    faixa = faixa, melhor = melhor
+  ))
+
+  eqm <- colMeans(erros^2)
+  reqm <- sqrt(eqm)
+  desempenho <- rbind(desempenho, data.frame(
+    ano = ano_teste, instituicoes = nrow(teste), metodo = names(erros),
+    MAE = colMeans(abs(erros)), EQM = eqm, REQM = reqm,
+    ganho_modelo_pct = 100 * (1 - reqm["Modelo"] / reqm)
+  ))
+
+  cobertura <- rbind(cobertura, data.frame(
+    ano = ano_teste,
+    intervalo_50 = mean(distancia <= margem_50) * 100,
+    intervalo_80 = mean(distancia <= margem_80) * 100,
+    intervalo_95 = mean(distancia <= margem_95) * 100,
+    amplitude_media_95 = mean(2 * margem_95)
+  ))
+}
+```
+
+## Evolução do erro
+
+Quanto mais baixa estiver a linha, menor foi o erro do método nesse ano. A linha vertical separa a avaliação retrospetiva do teste final. O gráfico e a tabela apresentam a REQM em dias.
+
+```{r evolucao-do-erro, fig.width=9, fig.height=4.7, dpi=160, fig.alt="A regressão supera a média nos seis anos. Repetir o ano anterior tem menor REQM em 2018 e 2023."}
+metodos <- c(Modelo = "Regressão", Media = "Média do treino", Anterior = "Ano anterior")
+cores <- c("#086C75", "#526277", "#B54A18")
+erros_anuais <- cbind(
+  regressao = desempenho$REQM[desempenho$metodo == "Modelo"],
+  media = desempenho$REQM[desempenho$metodo == "Media"],
+  anterior = desempenho$REQM[desempenho$metodo == "Anterior"]
+)
+
+anterior <- par(mar = c(2.8, 4.3, 3.2, 1.3), las = 1, bty = "n")
+matplot(anos_teste, erros_anuais, type = "n", ylim = c(0.05, 0.36),
+        xlab = "", ylab = "REQM (dias)", xaxt = "n", col.axis = "#42586D")
+axis(1, at = anos_teste, tick = FALSE)
+abline(h = seq(0.05, 0.35, 0.05), col = "#E1E9EB")
+abline(v = 2022.5, col = "#91A1AC", lty = 3)
+matlines(anos_teste, erros_anuais, type = "o", lty = c(1, 2, 1),
+         lwd = c(3, 2, 2), pch = c(16, 15, 17), col = cores)
+legend("top", inset = c(0, -0.17), xpd = NA, horiz = TRUE, bty = "n", text.width = 1.03,
+       legend = unname(metodos), col = cores, pch = c(16, 15, 17),
+       lty = c(1, 2, 1), lwd = c(3, 2, 2))
+par(anterior)
+```
+
+```{r resumo-anual}
+knitr::kable(cbind(amostra_anual, erros_anuais), digits = 4, row.names = FALSE,
+             col.names = c("Ano", "Pares de treino", "Hospitais", "Regressão",
+                           "Média do treino", "Ano anterior"))
+```
+
+O erro da regressão caiu de 0,1991 dias em 2018 para 0,1010 em 2019. Atingiu o mínimo de 0,1008 em 2020 e depois oscilou. Entre 2022 e 2023, o erro da regressão aumentou de 0,1151 para 0,1280 dias. Ao mesmo tempo, o erro de repetir o ano anterior desceu de 0,1431 para 0,0980 dias.
+
+# Desempenho no teste de 2023
+
+O **MAE** é a distância média entre a estimativa e o valor observado. O **EQM** dá mais peso aos erros grandes ao elevar os erros ao quadrado. A **REQM** é a raiz do EQM e permite ler o resultado em dias. Nas três medidas, um valor mais baixo é melhor.
+
+```{r resultados-2023}
+desempenho_2023 <- subset(desempenho, ano == 2023)
+eqm_modelo <- desempenho_2023$EQM[desempenho_2023$metodo == "Modelo"]
+eqm_media <- desempenho_2023$EQM[desempenho_2023$metodo == "Media"]
+ganho_eqm <- 100 * (1 - eqm_modelo / eqm_media)
+quadro_2023 <- data.frame(
+  metodo = metodos[desempenho_2023$metodo],
+  desempenho_2023[c("MAE", "EQM", "REQM")]
+)
+knitr::kable(quadro_2023, digits = 4, row.names = FALSE,
+             col.names = c("Método", "MAE (dias)", "EQM (dias²)", "REQM (dias)"))
+```
+
+Em 2023, a regressão reduziu a REQM em **53,4%** face à média do treino. A sua REQM foi **30,7% superior** à de repetir 2022. O MAE e o EQM deram a mesma ordenação.
+
+Para o grupo comparar os resultados anuais com os mensais, convém usar a mesma medida. Face à média do treino, a redução anual de **53,4% na REQM** corresponde a uma redução de **`r format(round(ganho_eqm, 1), decimal.mark = ",")`% no EQM**. Mesmo na escala original da demora, a comparação deve ter em conta que as médias anuais podem suavizar as oscilações mensais.
+
+<details>
+<summary>Consultar os três erros e os ganhos em cada ano</summary>
+
+O ganho compara a REQM da regressão com a do método indicado na linha. Um valor positivo favorece a regressão. A comparação da regressão consigo própria fica em branco.
+
+::: {.tabela}
+
+```{r erros-por-ano}
+quadro_erros <- desempenho
+quadro_erros$ganho_modelo_pct[quadro_erros$metodo == "Modelo"] <- NA
+quadro_erros$metodo <- metodos[quadro_erros$metodo]
+knitr::kable(quadro_erros, row.names = FALSE, digits = c(0, 0, 0, 4, 4, 4, 1),
+             col.names = c("Ano", "Hospitais", "Método", "MAE (dias)", "EQM (dias²)",
+                           "REQM (dias)", "Ganho em REQM (%)"))
+```
+
+:::
+
+</details>
+
+## Em quantos hospitais ficou cada método mais próximo?
+
+```{r melhor-metodo}
+vitorias <- table(previsoes$ano, factor(previsoes$melhor, levels = names(metodos)))
+knitr::kable(cbind(ano = anos_teste, as.matrix(vitorias)), row.names = FALSE,
+             col.names = c("Ano", unname(metodos)))
+```
+
+Em 2023, repetir 2022 ficou mais perto do observado em 18 hospitais, a regressão em dez e a média em sete. Esta contagem dá o mesmo peso a cada vitória. A REQM também considera por quanto se errou.
+
+## Até que ponto os intervalos captaram a demora real?
+
+Um intervalo de previsão (IP) dá uma faixa de valores plausíveis para um hospital naquele ano. A cobertura é a percentagem de demoras observadas dentro dessa faixa.
+
+```{r intervalos}
+knitr::kable(cobertura, row.names = FALSE, digits = c(0, 1, 1, 1, 3),
+             col.names = c("Ano", "IP de 50%", "IP de 80%", "IP de 95%",
+                           "Largura média do IP 95% (dias)"))
+```
+
+Em 2023, os intervalos de 50%, 80% e 95% incluíram, respetivamente, 11, 28 e 32 dos 35 valores. O intervalo de 95% ficou mais estreito ao longo dos anos, mas a cobertura variou. Os erros mais extremos e a dispersão desigual dos resíduos ajudam a perceber por que convém ler estes níveis com cautela.
+
+# Papel do histórico
+
+Depois do teste principal, comparámos a fórmula escolhida com duas variantes, mantendo os mesmos pares de treino e de teste. A primeira retira a variação recente. A segunda ajusta uma regressão apenas com a demora anterior. Esta última aprende uma relação a partir dos dados, enquanto repetir o ano anterior copia diretamente o seu valor.
+
+<details>
+<summary>Ver a comparação exploratória de 2018 a 2023</summary>
+
+```{r comparacao-exploratoria}
+formula_sem_tendencia <- update(formula_final, . ~ . - tendencia_disponivel)
+comparacao_exploratoria <- data.frame()
+
+for (ano_teste in anos_teste) {
+  historico <- subset(dados_10, ano < ano_teste)
+  teste <- subset(amostra, ano == ano_teste)
+  completa <- desempenho$REQM[desempenho$ano == ano_teste & desempenho$metodo == "Modelo"]
+
+  sem_tendencia <- lm(formula_sem_tendencia, data = historico)
+  so_anterior <- lm(demora_media ~ demora_media_anterior, data = historico)
+  erro_sem <- teste$demora_media - predict(sem_tendencia, newdata = teste)
+  erro_so <- teste$demora_media - predict(so_anterior, newdata = teste)
+  reqm_sem <- sqrt(mean(erro_sem^2))
+  reqm_so <- sqrt(mean(erro_so^2))
+
+  comparacao_exploratoria <- rbind(comparacao_exploratoria, data.frame(
+    ano = ano_teste, completa = completa, sem_tendencia = reqm_sem,
+    diferenca_sem = reqm_sem - completa, so_anterior = reqm_so,
+    diferenca_so = reqm_so - completa
+  ))
+}
+
+knitr::kable(comparacao_exploratoria, digits = 4, row.names = FALSE,
+             col.names = c("Ano", "Completa", "Sem variação", "Diferença",
+                           "Só demora anterior", "Diferença"))
+```
+
+As colunas mostram a REQM em dias. Cada diferença compara a variante à esquerda com a fórmula completa. Um valor negativo indica que a variante teve menor erro.
+
+</details>
+
+A variação recente ajudou sobretudo em 2021 e 2022. Em 2023, retirá-la baixou a REQM de 0,1280 para 0,1105 dias. Mesmo assim, repetir 2022 teve menor erro. A regressão só com a demora anterior atingiu 0,0975 dias, muito perto dos 0,0980 da repetição.
+
+Estes resultados sugerem que a utilidade da variação recente muda de ano para ano. A comparação é exploratória e mantém a escolha feita antes de observar os resultados de 2023.
+
+# Previsões por hospital
+
+O erro é a demora observada menos a estimada pela regressão. Em 2023 a regressão subestimou a demora em **28 das 35 instituições**. Os maiores desvios ocorreram em Santarém, no IPO de Coimbra e no Hospital Fernando Fonseca. Na ULS do Baixo Alentejo, a estimativa de 0,788 dias ficou muito próxima dos 0,789 observados. Repetir 2022 teria dado 0,908 dias.
+
+Nas tabelas, a faixa indica o menor dos três intervalos que incluiu a demora observada.
+
+<details>
+<summary>Consultar as 35 instituições do teste de 2023</summary>
+
+::: {.tabela}
+
+```{r hospitais-2023}
+teste_final <- subset(previsoes, ano == 2023)
+teste_final <- teste_final[order(abs(teste_final$erro), decreasing = TRUE), ]
+knitr::kable(
+  teste_final[c("instituicao", "real", "estimado", "media_historica", "ano_anterior",
+                "erro", "inferior_95", "superior_95", "faixa")],
+  col.names = c("Instituição", "Observado", "Regressão", "Média", "2022",
+                "Erro", "Limite inferior 95%", "Limite superior 95%", "Faixa"),
+  digits = 3, row.names = FALSE
+)
+```
+
+:::
+
+</details>
+
+<details>
+<summary>Consultar as 222 previsões de 2018 a 2023</summary>
+
+A distância padronizada indica quantos desvios-padrão de previsão separam a estimativa do observado. Os restantes valores de demora e erro estão em dias.
+
+::: {.tabela}
+
+```{r todos-os-hospitais}
+quadro_hospitais <- previsoes
+quadro_hospitais$melhor <- metodos[previsoes$melhor]
+knitr::kable(
+  quadro_hospitais, digits = 3, row.names = FALSE,
+  col.names = c("Ano", "Instituição", "Observado", "Regressão", "Limite inferior 95%",
+                "Limite superior 95%", "Média", "Ano anterior", "Erro",
+                "Distância padronizada", "Faixa", "Melhor método")
+)
+```
+
+:::
+
+</details>
+
+# Conclusão
+
+Conhecer a história de cada hospital permitiu estimar a demora com mais precisão do que atribuir a mesma média a todos. O ganho face ao valor do ano anterior foi menos regular. O treino cresceu de 79 para 266 pares, mas o erro deixou de diminuir de forma contínua depois de 2020. Os hospitais avaliados e a dimensão das mudanças também variaram entre anos.
+
+O teste mede a capacidade de estimar a demora **com os dados do próprio ano já disponíveis**. Uma previsão feita no início de 2023 exigiria antecipar o pessoal de dezembro e os totais anuais de internamento.
+
+## Como reproduzir
+
+Com o projeto completo, abra [o RMarkdown da validação](https://github.com/ClauberJanauys/Predicting-Time-to-Surgery/blob/main/models/hospital_ano_analysis/validacao_hospital_ano.Rmd) no RStudio e escolha *Knit to HTML*. São necessários os pacotes `rmarkdown` e `knitr` e a base `data/analise/hospital_ano/hospital_ano.csv`. O documento pode ser executado numa sessão nova, sem abrir a análise principal.
