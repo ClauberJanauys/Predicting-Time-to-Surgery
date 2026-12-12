@@ -1,0 +1,1608 @@
+---
+title: "Hospital–Ano | Modelos Lineares e Aplicações"
+lang: pt-PT
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+---
+
+Com que precisão conseguimos estimar a demora média antes da cirurgia? Usamos uma observação por instituição e ano para acompanhar a evolução de cada hospital e relacionar a demora com indicadores anuais de pessoal, capacidade e atividade. Partimos dos [dados Hospital–Ano][dados], verificamos a amostra, construímos e diagnosticamos uma regressão linear e terminamos com a avaliação temporal. Ajustamos os modelos com dados até 2022 e reservamos 2023 para o teste original. Após esse teste, avaliamos uma versão simplificada.
+
+# Mapa de variáveis {#mapa-de-variaveis}
+
+Os nomes são os usados no código. Nas contagens de pessoal e camas usa-se o registo de dezembro. Os totais anuais de atividade exigem 12 meses válidos.
+
+| Nome no código | O que representa | Unidade ou cálculo |
+|---|---|---|
+| `instituicao_id` | Identificador da instituição | Chave em conjunto com `ano` |
+| `instituicao` | Nome da instituição | Texto |
+| `regiao` | Região de saúde | Categoria |
+| `ano` | Ano de calendário | Ano |
+| `n_meses_observados` | Cobertura da instituição no ano | Meses |
+| `demora_media` | Demora média entre a admissão e a primeira cirurgia | `dias_ate_cirurgia / episodios` |
+| `dias_ate_cirurgia` | Dias até à cirurgia nos episódios elegíveis | Dias acumulados no ano |
+| `episodios` | Episódios elegíveis de internamento cirúrgico programado | Total anual |
+| `cirurgias_programadas` | Cirurgias programadas | Soma das convencionais e de ambulatório |
+| `cirurgias_convencionais` | Cirurgias programadas convencionais | Total anual |
+| `cirurgias_ambulatorio` | Cirurgias programadas de ambulatório | Total anual |
+| `cirurgias_urgentes` | Cirurgias urgentes | Total anual |
+| `medicos` | Médicos sem internos | Pessoas em dezembro |
+| `medicos_internos` | Médicos internos | Pessoas em dezembro |
+| `enfermeiros` | Enfermeiros | Pessoas em dezembro |
+| `tss` | Técnicos superiores de saúde | Pessoas em dezembro |
+| `farmaceuticos` | Farmacêuticos | Pessoas em dezembro |
+| `farmaceuticos_residentes` | Farmacêuticos residentes | Pessoas em dezembro |
+| `tdt` | Técnicos de diagnóstico e terapêutica | Pessoas em dezembro |
+| `at` | Assistentes técnicos | Pessoas em dezembro |
+| `ao` | Assistentes operacionais | Pessoas em dezembro |
+| `ts` | Técnicos superiores | Pessoas em dezembro |
+| `outros` | Outros grupos profissionais | Pessoas em dezembro |
+| `total_geral` | Total de trabalhadores | Pessoas em dezembro |
+| `camas_cirurgicas` | Camas cirúrgicas | Camas em dezembro |
+| `camas_medicas` | Camas médicas | Camas em dezembro |
+| `camas_neutras` | Camas neutras | Camas em dezembro |
+| `outras_camas` | Outras camas | Camas em dezembro |
+| `doentes_saidos_cirurgica` | Doentes saídos da especialidade cirúrgica | Total anual |
+| `doentes_saidos_medica` | Doentes saídos da especialidade médica | Total anual |
+| `doentes_saidos_outras` | Doentes saídos da categoria «outras camas» | Total anual |
+| `dias_internamento_cirurgica` | Dias de internamento da especialidade cirúrgica | Dias acumulados no ano |
+| `dias_internamento_medica` | Dias de internamento da especialidade médica | Dias acumulados no ano |
+| `dias_internamento_outras` | Dias de internamento da categoria «outras camas» | Dias acumulados no ano |
+| `proporcao_ambulatorio` | Peso do ambulatório nas cirurgias programadas | `cirurgias_ambulatorio / cirurgias_programadas` |
+| `demora_media_anterior` | Demora observada no mesmo hospital um ano antes | Dias |
+| `demora_dois_anos_atras` | Demora observada no mesmo hospital dois anos antes | Dias |
+| `tendencia_disponivel` | Variação recente da demora no mesmo hospital | Diferença entre as duas demoras anteriores, com valor zero se faltar a mais antiga |
+| `ano_centrado` | Tempo decorrido desde 2016 | `ano - 2016` |
+
+# 1. Preparação dos dados e da amostra {#preparacao}
+
+## 1.1. Importação e unidade de análise {#importacao}
+
+Começamos por verificar se cada par instituição–ano tem uma chave completa e única e por identificar os anos com demora em falta. Os nomes curtos usados na análise ficam definidos nesta etapa.
+
+```{r configuracao, include=FALSE}
+options(knitr.kable.NA = "—", OutDec = ",")
+```
+
+```{r análise-inicial}
+pasta_dados <- if (dir.exists("data/analise/hospital_ano")) "data" else file.path("..", "..", "data")
+ficheiro_dados <- file.path(pasta_dados, "analise", "hospital_ano", "hospital_ano.csv")
+
+dados <- read.csv(
+  ficheiro_dados,
+  fileEncoding = "UTF-8-BOM",
+  check.names = FALSE
+)
+
+chave <- c("instituicao_id", "ano")
+alvo <- "demora_media_antes_da_cirurgia"
+
+dim(dados)
+head(dados[c(chave, alvo)])
+str(dados[c(chave, alvo)])
+
+sum(!complete.cases(dados[chave]))
+sum(duplicated(dados[chave]))
+
+table(ano = dados$ano, demora_em_falta = is.na(dados[alvo]))
+```
+
+```{r renomeação}
+nomes_curtos <- c(
+  # Resposta e componentes do seu cálculo
+  "demora_media_antes_da_cirurgia" = "demora_media",
+  "no_de_dias_ate_cirurgia_em_episodios_de_gdh_cirurgicos_programados" = "dias_ate_cirurgia",
+  "no_de_episodios_em_gdh_cirurgicos_de_internamento_programados_com_exclusoes" = "episodios",
+
+  # Atividade cirúrgica
+  "no_intervencoes_cirurgicas_programadas" = "cirurgias_programadas",
+  "no_intervencoes_cirurgicas_convencionais" = "cirurgias_convencionais",
+  "no_intervencoes_cirurgicas_de_ambulatorio" = "cirurgias_ambulatorio",
+  "no_intervencoes_cirurgicas_urgentes" = "cirurgias_urgentes",
+
+  # Pessoal e camas
+  "medicos_s_internos" = "medicos",
+  "camas_Camas Cirúrgicas" = "camas_cirurgicas",
+  "camas_Camas Médicas" = "camas_medicas",
+  "camas_Camas Neutras" = "camas_neutras",
+  "camas_Outras Camas" = "outras_camas",
+
+  # Atividade de internamento
+  "doentes_saidos_Especialidade Cirurgica" = "doentes_saidos_cirurgica",
+  "doentes_saidos_Especialidade Médica" = "doentes_saidos_medica",
+  "doentes_saidos_Outras Camas" = "doentes_saidos_outras",
+  "dias_de_internamento_Especialidade Cirurgica" = "dias_internamento_cirurgica",
+  "dias_de_internamento_Especialidade Médica" = "dias_internamento_medica",
+  "dias_de_internamento_Outras Camas" = "dias_internamento_outras"
+)
+
+posicoes <- match(names(nomes_curtos), names(dados))
+stopifnot(!anyNA(posicoes))
+
+dados_nomeados <- dados
+names(dados_nomeados)[posicoes] <- unname(nomes_curtos)
+stopifnot(anyDuplicated(names(dados_nomeados)) == 0)
+
+head(dados_nomeados[c("instituicao_id", "ano", "demora_media")])
+```
+
+```{r classificação-das-variáveis}
+grupos_variaveis <- list(
+  resposta = "demora_media",
+  componentes_resposta = c("dias_ate_cirurgia", "episodios"),
+  identificadores = c("instituicao_id", "instituicao"),
+  contexto = "regiao",
+  tempo = "ano",
+  cobertura = "n_meses_observados",
+
+  atividade_cirurgica = c(
+    "cirurgias_programadas", "cirurgias_convencionais",
+    "cirurgias_ambulatorio", "cirurgias_urgentes"
+  ),
+  recursos_humanos = c(
+    "medicos", "medicos_internos", "enfermeiros", "tss",
+    "farmaceuticos", "farmaceuticos_residentes",
+    "tdt", "at", "ao", "ts", "outros", "total_geral"
+  ),
+  camas = c(
+    "camas_cirurgicas", "camas_medicas", "camas_neutras", "outras_camas"
+  ),
+  internamento = c(
+    "doentes_saidos_cirurgica", "doentes_saidos_medica", "doentes_saidos_outras",
+    "dias_internamento_cirurgica", "dias_internamento_medica",
+    "dias_internamento_outras"
+  )
+)
+
+lengths(grupos_variaveis)
+```
+
+A base contém 444 pares instituição–ano, sem chaves em falta ou duplicadas.
+
+## 1.2. Coerência dos indicadores e valores omissos {#coerencia}
+
+Conferimos a demora a partir dos dias e dos episódios elegíveis. Verificamos também se as duas contagens de cirurgia programada coincidem com o total e em que instituições se concentram os omissos de pessoal.
+
+```{r conferências-dos-cálculos}
+conferencia <- subset(dados_nomeados, episodios > 0)
+
+demora_calculada <- (conferencia$dias_ate_cirurgia / conferencia$episodios)
+
+nrow(conferencia)
+summary(conferencia$demora_media - demora_calculada)
+
+diferenca_cirurgias <- with(
+  dados_nomeados,
+  cirurgias_programadas - (cirurgias_convencionais + cirurgias_ambulatorio)
+)
+
+summary(diferenca_cirurgias)
+```
+```{r verificação-de-omissos}
+dados_elegiveis <- subset(dados_nomeados, !is.na(demora_media))
+
+preditores <- unlist(
+  grupos_variaveis[c("atividade_cirurgica", "recursos_humanos", "camas", "internamento")],
+  use.names = FALSE
+)
+
+percentagem_omissos <- colMeans(is.na(dados_elegiveis[preditores])) * 100
+sort(round(percentagem_omissos, 1), decreasing = TRUE)
+
+vars_pessoal <- c(
+  "medicos", "enfermeiros", "tdt", "at", "ao", "outros", "total_geral"
+)
+
+omissos_pessoal <- rowSums(is.na(dados_elegiveis[vars_pessoal]))
+
+table(omissos_pessoal)
+table(dados_elegiveis$instituicao[omissos_pessoal == 7])
+```
+
+Nos pares comparáveis, o cálculo da demora coincide com os valores da base dentro da precisão numérica e o total de cirurgias programadas coincide com a soma das duas componentes. Sete indicadores de pessoal estão em falta nos mesmos 26 pares, de Braga, Cascais, Loures e Vila Franca de Xira nos anos em que surgem como PPP. A consulta da fonte de pessoal mostrou ausência de registos em todos os meses desses pares.
+
+## 1.3. Amostra de modelação {#amostra}
+
+Dos pares com demora observada, separamos 2015–2022 para treino e 2023 para avaliação final. Calculamos os omissos dos preditores no treino. O corte de 25% serve de referência e o de 10% permite avaliar a sensibilidade a um conjunto de preditores com maior cobertura.
+
+```{r definição-amostra-de-modelação}
+treino <- subset(dados_elegiveis, ano < 2023)
+validacao <- subset(dados_elegiveis, ano == 2023)
+
+c(treino = nrow(treino), validacao = nrow(validacao))
+
+pct_omissos <- colMeans(is.na(treino[preditores])) * 100
+
+vars_25 <- names(pct_omissos[pct_omissos <= 25])
+vars_10 <- names(pct_omissos[pct_omissos <= 10])
+
+c(
+  `25%` = sum(complete.cases(treino[vars_25])),
+  `10%` = sum(complete.cases(treino[vars_10]))
+)
+
+setdiff(vars_25, vars_10)
+```
+
+Dos 394 pares com demora observada, 351 são de treino e 43 de 2023. Quando se exigem todos os preditores de cada conjunto, há 261 pares completos com o corte de 25% e 294 com o de 10%.
+
+# 2. Análise exploratória {#exploracao}
+
+## 2.1. Distribuição da demora média {#distribuicao}
+
+Como se distribui a demora no treino e a que instituições pertencem os extremos?
+
+```{r descrição-da-resposta}
+summary(treino$demora_media)
+sd(treino$demora_media)
+
+hist(
+  treino$demora_media,
+  main = "Demora média antes da cirurgia",
+  xlab = "Demora média (dias)",
+  ylab = "Pares instituição-ano"
+)
+
+addmargins(table(ano = treino$ano, regiao = treino$regiao))
+
+demora_ordenada <- treino[
+  order(treino$demora_media),
+  c("instituicao", "ano", "demora_media", "episodios")
+]
+
+head(demora_ordenada, 3)
+tail(demora_ordenada, 3)
+```
+
+O treino tem 43 a 45 observações por ano. A demora mediana foi de 0,82 dias e a metade central ficou entre 0,60 e 1,04 dias. O mínimo no Instituto Gama Pinto, em 2017, baseia-se num episódio. Os três maiores valores são de Tondela-Viseu, entre 2017 e 2019.
+
+## 2.2. Correlações entre variáveis {#correlacoes}
+
+Que indicadores estão a medir aspetos semelhantes? Comparamos Pearson e Spearman usando os pares disponíveis em cada célula. As correlações ajudam a formular alternativas para testar na etapa 3.
+
+```{r matriz-de-correlacoes}
+variaveis <- c("demora_media", preditores)
+variaveis_treino <- treino[variaveis]
+matriz_pearson <- cor(variaveis_treino, use = "pairwise.complete.obs")
+matriz_spearman <- cor(variaveis_treino, method = "spearman", use = "pairwise.complete.obs")
+
+heatmap(
+  matriz_pearson,
+  Rowv = NA, Colv = NA, scale = "none", revC = TRUE,
+  col = colorRampPalette(c("red", "white", "blue"))(101),
+  breaks = seq(-1, 1, length.out = 102),
+  margins = c(13, 13),
+  main = "Correlação de Pearson no treino"
+)
+```
+
+::: {style="overflow-x: auto;"}
+
+```{r tabela-pearson}
+knitr::kable(matriz_pearson, format = "html", digits = 2)
+```
+
+:::
+
+::: {style="overflow-x: auto;"}
+
+```{r tabela-spearman}
+knitr::kable(
+  matriz_spearman,
+  format = "html",
+  digits = 2,
+  caption = "Correlação de Spearman no treino (2015–2022)"
+)
+```
+
+:::
+
+- Dimensão do problema. Entre os 22 preditores que passaram o corte de omissos, há 231 pares distintos. Desses, 60 atingem 0,90 em Pearson e 33 em Spearman. Em 30 pares, as duas medidas atingem esse valor. Dos 60 pares de Pearson, 20 são entre indicadores de pessoal e 34 cruzam famílias diferentes. Por isso, escolher uma variável de cada família já ajuda a reduzir a lista, mas ainda precisamos olhar como elas se relacionam na fórmula.
+
+- Pessoal. Enfermeiros e total de pessoal têm Pearson de 0,991 e Spearman de 0,986. Médicos e médicos internos também apresentam valores elevados, de 0,978 e 0,957. Para representar a dimensão do pessoal, faz sentido comparar uma fórmula com o total e outra com uma categoria específica, escolhida pela pergunta do modelo. Isso é mais esclarecedor do que escolher pela pequena diferença de correlação de cada variável com a demora.
+
+- Capacidade e atividade. Camas cirúrgicas e dias de internamento cirúrgico têm Pearson de 0,977 e Spearman de 0,954. O primeiro indicador mede capacidade e o segundo mede utilização. Podemos testar cada um na mesma fórmula de referência e nas mesmas observações, para perceber qual representação é mais informativa para a nossa pergunta.
+
+- Atividade programada. Nos 347 pares comparáveis do treino, as cirurgias programadas são exatamente a soma das convencionais e das de ambulatório. Aqui a decisão já pode ser tomada. Uma fórmula usa o total ou as duas componentes, conforme queiramos representar o volume global ou distinguir os dois tipos de cirurgia.
+
+- Relação com a demora. Entre os preditores que passaram o corte, at apresentou a maior associação com a demora em ambas as medidas, com 0,473 em Pearson e 0,467 em Spearman. Isso justifica considerá-lo como candidato. Na etapa 3, vamos ver quanto acrescenta depois de considerar os outros termos e usar o VIF na fórmula ajustada para avaliar a multicolinearidade.
+
+## 2.3. Evolução anual da demora {#evolucao-anual}
+
+Começamos por observar a evolução da demora média nas 48 instituições
+do treino, de 2015 a 2022. Queremos perceber se os valores elevados
+identificados na análise inicial foram pontuais ou se persistiram ao
+longo do tempo.
+
+```{r evolucao-geral, fig.width=8, fig.height=4}
+series <- with(treino, tapply(demora_media, list(ano, instituicao_id), mean))
+anos <- as.integer(rownames(series))
+
+id_tondela <- "centro hospitalar tondela viseu"
+tondela <- series[, id_tondela]
+
+matplot(
+  anos, series, type = "b", lty = 1, pch = 16, cex = 0.4,
+  col = "grey75", xlab = "Ano", ylab = "Demora média (dias)",
+  main = "Evolução anual por instituição"
+)
+
+lines(anos, tondela, type = "b", pch = 16, col = "steelblue4", lwd = 2)
+legend("bottomright", "Tondela-Viseu", col = "steelblue4", lty = 1, pch = 16)
+```
+
+**Porquê Tondela-Viseu?** Na tabela dos três maiores valores da parte
+2.1, os três pertenciam a esta instituição. O gráfico geral mostra que
+Tondela-Viseu teve a maior demora do treino em cada ano de 2017 a 2021.
+Para perceber se a sua evolução acompanhou a da região, comparamos a
+série com a mediana anual das outras nove instituições do Centro.
+
+```{r tondela-e-centro, fig.width=8, fig.height=4}
+outros_centro <- subset(
+  treino,
+  regiao == "Região de Saúde do Centro" & instituicao_id != id_tondela
+)
+
+referencia <- aggregate(demora_media ~ ano, data = outros_centro, FUN = median)
+
+plot(
+  anos, tondela, type = "b", pch = 16, col = "steelblue4",
+  ylim = range(tondela, referencia$demora_media),
+  xlab = "Ano", ylab = "Demora média (dias)"
+)
+
+lines(referencia$ano, referencia$demora_media, type = "b", pch = 17, col = "grey40")
+
+legend(
+  "left", c("Tondela-Viseu", "Mediana das outras nove"),
+  col = c("steelblue4", "grey40"), lty = 1, pch = c(16, 17)
+)
+```
+
+**Leitura dos resultados.**
+
+- Tondela-Viseu ficou acima da mediana das outras instituições do Centro
+  nos oito anos. Entre 2017 e 2019, a diferença foi de cerca de um dia.
+- De 2016 para 2017, a demora subiu de 1,46 para 1,81 dias em
+  Tondela-Viseu, enquanto a mediana das outras instituições desceu
+  de 0,87 para 0,79 dias.
+- Em 2022, a demora em Tondela-Viseu desceu para 1,25 dias, abaixo dos
+  1,47 dias registados em 2015. A série anual permite ver a subida e o
+  pico intermédios que uma comparação apenas entre 2015 e 2022 esconderia.
+
+# 3. Ajuste e seleção dos modelos {#ajuste}
+
+## 3.1. Modelo de partida {#modelo-de-partida}
+
+Quanto explicam o volume de cirurgias programadas e o número de camas cirúrgicas? Este modelo dá-nos um ponto de partida para comparar as fórmulas com mais preditores.
+
+```{r primeiro-modelo}
+modelo_1 <- lm(
+  demora_media ~ cirurgias_programadas + camas_cirurgicas,
+  data = treino,
+  na.action = na.omit
+)
+
+nobs(modelo_1)
+summary(modelo_1)
+```
+
+O modelo de referência foi ajustado a 344 pares instituição–ano. Para o mesmo número de camas cirúrgicas, mais 1.000 cirurgias programadas estiveram associadas a uma demora média estimada 0,022 dias menor.
+Para o mesmo volume de cirurgias programadas, mais 100 camas estiveram associadas a uma demora estimada 0,207 dias maior. O teste F global indicou uma melhoria do ajuste face ao modelo apenas com intercepto. Ambos os coeficientes foram estatisticamente significativos nos testes t. O modelo apresentou um R^2 ajustado de 0,3363.
+
+## 3.2. Redundâncias, multicolinearidade e demora anterior {#multicolinearidade}
+
+### Modelo amplo e retirada do total de pessoal {#modelo-amplo}
+
+Medimos a sobreposição com o fator de inflação da variância (VIF). Fixamos os 261 pares completos para que as diferenças entre fórmulas reflitam os termos usados. Representamos a atividade programada pelo total, pois a etapa 1 confirmou que as duas componentes somam esse total.
+
+```{r modelo-amplo-e-vif}
+# O corte de 25% e a amostra elegível vêm da secção 1.3.
+vars_amplo <- setdiff(vars_25, c("cirurgias_convencionais", "cirurgias_ambulatorio"))
+treino_comum <- treino[complete.cases(treino[vars_amplo]), ]
+
+ajustar_na_amostra <- function(formula, amostra = treino_comum) {
+  lm(formula, data = amostra, na.action = na.fail)
+}
+
+formula_ampla <- reformulate(vars_amplo, response = "demora_media")
+formula_base <- update(formula_ampla, . ~ . - total_geral)
+modelo_amplo <- ajustar_na_amostra(formula_ampla)
+modelo_sem_total <- ajustar_na_amostra(formula_base)
+modelo_1_comum <- ajustar_na_amostra(formula(modelo_1))
+
+limiar_vif <- 5
+vif_amplo <- car::vif(modelo_amplo)
+vif_base <- sort(car::vif(modelo_sem_total), decreasing = TRUE)
+
+knitr::kable(data.frame(
+  Modelo = c("Volume e capacidade", "Amplo"),
+  Pares = nrow(treino_comum),
+  `VIF máximo` = c(max(car::vif(modelo_1_comum)), max(vif_amplo)),
+  `VIF > 10` = c(sum(car::vif(modelo_1_comum) > 10), sum(vif_amplo > 10)),
+  check.names = FALSE
+), digits = 2)
+```
+
+No modelo amplo, 17 dos 20 preditores tinham VIF acima de 10. A maior sobreposição ocorreu em `total_geral`. Retirar esse termo diminuiu o VIF de `enfermeiros` de 1.415,32 para 66,73. A partir da fórmula sem o total de pessoal, usamos 5 como referência para investigar as sobreposições que persistem.
+
+Nas comparações seguintes, apresentamos o erro padrão residual em dias, o $R^2$ ajustado e os VIF. A coluna Δ compara o $R^2$ ajustado com a primeira linha. Nas tabelas de VIF, um travessão indica que o termo está ausente da fórmula.
+
+```{r tabelas, include=FALSE}
+resumo_vif <- function(modelos) {
+  tabela <- t(sapply(modelos, function(modelo) {
+    vif <- car::vif(modelo)
+    c(Pares = nobs(modelo), Preditores = length(vif),
+      `R² ajustado` = summary(modelo)$adj.r.squared,
+      `Erro residual (dias)` = sigma(modelo),
+      `VIF máximo` = max(vif), `VIF ≥ 5` = sum(vif >= limiar_vif))
+  }))
+  delta <- tabela[, "R² ajustado"] - tabela[1, "R² ajustado"]
+  knitr::kable(cbind(tabela, `Δ R² ajustado` = delta), digits = 5)
+}
+
+tabela_vif <- function(modelos) {
+  vifs <- lapply(modelos, car::vif)
+  termos <- unique(unlist(lapply(vifs, names)))
+  tabela <- sapply(vifs, function(vif) vif[termos])
+  rownames(tabela) <- termos
+  knitr::kable(tabela, digits = 2)
+}
+```
+
+```{r referencia}
+referencia <- list(Amplo = modelo_amplo, `Sem total de pessoal` = modelo_sem_total)
+resumo_vif(referencia)
+tabela_vif(referencia)
+```
+
+<details>
+<summary>Ver as correlações com as camas cirúrgicas nos 261 pares</summary>
+
+```{r correlacoes-camas}
+cor_preditores <- cor(treino_comum[vars_amplo])
+cor_camas <- cor_preditores[setdiff(vars_amplo, "camas_cirurgicas"), "camas_cirurgicas"]
+round(cor_camas[order(abs(cor_camas), decreasing = TRUE)], 2)
+```
+
+</details>
+
+### Retirada de um preditor de cada vez {#retiradas}
+
+Para cada preditor com VIF ≥ 5, retiramos só esse termo da fórmula de
+partida e voltamos a ajustar nos 261 pares. A segunda tabela mostra as três
+maiores quedas de VIF em cada teste.
+
+```{r retiradas}
+investigar <- names(vif_base[vif_base >= limiar_vif])
+retiradas <- list()
+mudancas <- list()
+
+for (preditor in investigar) {
+  formula_teste <- update(formula_base, paste(". ~ . -", preditor))
+  modelo <- ajustar_na_amostra(formula_teste)
+  retiradas[[preditor]] <- modelo
+
+  depois <- car::vif(modelo)
+  antes <- vif_base[names(depois)]
+  tabela <- data.frame(Retirado = preditor, Preditor = names(depois),
+                       Antes = antes, Depois = depois, Delta = depois - antes)
+  mudancas[[preditor]] <- tabela[order(tabela$Delta), ]
+}
+
+resumo_vif(c(list(Base = modelo_sem_total), retiradas))
+knitr::kable(do.call(rbind, lapply(mudancas, head, 3)), digits = 2, row.names = FALSE)
+```
+
+<details>
+<summary>Ver todos os VIF antes e depois de cada retirada</summary>
+
+```{r detalhe-retiradas}
+knitr::kable(do.call(rbind, mudancas), digits = 2, row.names = FALSE)
+```
+
+</details>
+
+Retirar `camas_cirurgicas` baixa o VIF dos dias de internamento cirúrgico de
+134,14 para 65,72, com uma perda de 0,00304 no $R^2$ ajustado. A retirada
+dos próprios dias custa 0,04138. Isto orienta o teste por grupo.
+
+### Pessoal {#pessoal}
+
+**Pergunta.** O detalhe por categoria melhora o ajuste face ao total?
+Testamos retirar `medicos`, `enfermeiros`, `ao` e `tdt` em conjunto, porque
+cada retirada individual alterou pouco o ajuste e reduziu VIF de outros
+preditores. Mantemos `medicos_internos`, `at`, `tss` e `outros` para comparar
+com uma fórmula que usa só `total_geral` para pessoal. Retirar `at` custou
+0,00919 de $R^2$ ajustado. `tss` e `outros` já tinham VIF abaixo de 5.
+
+```{r pessoal}
+formula_categorias <- update(formula_base, . ~ . - medicos - enfermeiros - ao - tdt)
+formula_total_pessoal <- update(
+  formula_categorias, . ~ . - medicos_internos - at - tss - outros + total_geral
+)
+
+modelos_pessoal <- list(Base = modelo_sem_total,
+                       Categorias = ajustar_na_amostra(formula_categorias),
+                       Total = ajustar_na_amostra(formula_total_pessoal))
+resumo_vif(modelos_pessoal)
+tabela_vif(modelos_pessoal)
+```
+
+As categorias escolhidas obtêm erro residual de 0,19474 dias, face a 0,20132
+com o total. Levamos as categorias para A e B e o total para C.
+
+### Camas e internamento cirúrgico {#internamento-cirurgico}
+
+**Pergunta.** Capacidade ou atividade? As camas têm correlação de 0,98 com
+os dias e 0,95 com os doentes saídos da especialidade cirúrgica. Comparamos as camas e os dois indicadores de atividade como representações alternativas do internamento cirúrgico.
+
+```{r internamento}
+formula_capacidade <- update(
+  formula_base, . ~ . - dias_internamento_cirurgica - doentes_saidos_cirurgica
+)
+formula_atividade <- update(formula_base, . ~ . - camas_cirurgicas)
+
+modelos_internamento <- list(Base = modelo_sem_total,
+                           Capacidade = ajustar_na_amostra(formula_capacidade),
+                           Atividade = ajustar_na_amostra(formula_atividade))
+resumo_vif(modelos_internamento)
+tabela_vif(modelos_internamento)
+```
+
+A atividade conserva mais do ajuste da base e mantém VIF elevados entre os
+seus indicadores. Levamos a atividade para A e B e a capacidade para C.
+
+### Cirurgias programadas {#cirurgias-programadas}
+
+**Pergunta.** A composição acrescenta informação ao volume? Comparamos o
+total, as duas contagens e o total com a proporção de ambulatório. As três
+fórmulas usam os pares com total positivo e as duas contagens preenchidas.
+
+```{r cirurgias}
+treino_cirurgias <- subset(
+  treino_comum,
+  is.finite(cirurgias_programadas) & cirurgias_programadas > 0 &
+    is.finite(cirurgias_convencionais) & is.finite(cirurgias_ambulatorio)
+)
+treino_cirurgias$proporcao_ambulatorio <- with(treino_cirurgias, cirurgias_ambulatorio / cirurgias_programadas)
+with(treino_cirurgias,
+     table(total_igual_a_soma = cirurgias_programadas == cirurgias_convencionais + cirurgias_ambulatorio))
+
+formula_contagens <- update(
+  formula_base, . ~ . - cirurgias_programadas + cirurgias_convencionais + cirurgias_ambulatorio
+)
+formula_proporcao <- update(formula_base, . ~ . + proporcao_ambulatorio)
+
+modelos_cirurgias <- list(Total = ajustar_na_amostra(formula_base, treino_cirurgias),
+                        Contagens = ajustar_na_amostra(formula_contagens, treino_cirurgias),
+                        `Total e proporção` = ajustar_na_amostra(formula_proporcao, treino_cirurgias))
+resumo_vif(modelos_cirurgias)
+tabela_vif(modelos_cirurgias)
+```
+
+Os 261 pares cumprem o filtro e, em todos, o total é a soma das contagens.
+Total e proporção ganha 0,00238 de $R^2$ ajustado face ao total e eleva o VIF
+de `doentes_saidos_cirurgica` de 90,80 para 107,11.
+
+### Candidatas anuais A, B e C {#candidatas-anuais}
+
+Combinamos as opções anteriores para perceber que ganhos se mantêm quando simplificamos a fórmula.
+
+- **A** usa categorias de pessoal, atividade de internamento cirúrgico e
+  volume programado.
+- **B** acrescenta a proporção de ambulatório a A.
+- **C** usa total de pessoal, camas cirúrgicas e volume programado.
+
+```{r candidatas}
+formula_a <- update(formula_categorias, . ~ . - camas_cirurgicas)
+formula_b <- update(formula_a, . ~ . + proporcao_ambulatorio)
+formula_c <- update(
+  formula_total_pessoal, . ~ . - dias_internamento_cirurgica - doentes_saidos_cirurgica
+)
+
+candidatos <- list(A = ajustar_na_amostra(formula_a, treino_cirurgias),
+                  B = ajustar_na_amostra(formula_b, treino_cirurgias),
+                  C = ajustar_na_amostra(formula_c, treino_cirurgias))
+comparacao_anual <- c(list(Base = modelos_cirurgias$Total), candidatos)
+resumo_vif(comparacao_anual)
+tabela_vif(comparacao_anual)
+anova(candidatos$A, candidatos$B)
+```
+
+B tem o menor erro residual entre as três, por uma pequena margem face a A
+(0,19642 contra 0,19653 dias). O teste F para a proporção dá `p = 0,258`.
+Ao nível de 5%, falta evidência de que acrescentar a proporção melhore o
+ajuste. C tem o menor VIF máximo e o maior erro residual.
+
+### Candidata anual B e fórmula mensal VIF6 {#confronto-vif6}
+
+1. O modelo mensal começou com as duas contagens de cirurgias programadas.
+2. Na análise mensal fizemos seis retiradas **cumulativas**, pela ordem `total_geral`,
+   `enfermeiros`, `medicos`, `ao`, `cirurgias_convencionais` e
+   `cirurgias_urgentes`. Chamamos **VIF6** à fórmula resultante e usamo-la
+   como referência quantitativa. No treino mensal, o erro residual
+   foi de 0,30162 dias no modelo completo e de 0,30190 no VIF6.
+3. Para comparar as fórmulas, reajustamos o VIF6 nos **mesmos pares anuais
+   de B**. Cada fórmula tem 15 preditores, dos quais 12 em comum.
+   [Código do Hospital–Mês](../hospital_mes_analysis/04_multicollinearity_selection.R)
+
+| Só em B | Só no VIF6 |
+|---|---|
+| `cirurgias_programadas` | `cirurgias_ambulatorio` |
+| `cirurgias_urgentes` | `tdt` |
+| `proporcao_ambulatorio` | `camas_cirurgicas` |
+
+```{r confronto-vif6}
+formula_vif6 <- update(
+  formula_b, . ~ . - cirurgias_programadas - cirurgias_urgentes - proporcao_ambulatorio +
+    cirurgias_ambulatorio + tdt + camas_cirurgicas
+)
+modelo_vif6_ano <- ajustar_na_amostra(formula_vif6, treino_cirurgias)
+
+confronto <- list(B = candidatos$B, VIF6 = modelo_vif6_ano)
+resumo_vif(confronto)
+tabela_vif(confronto)
+```
+
+O VIF6 baixa o erro residual de **0,19642 para 0,19477 dias** e sobe o $R^2$
+ajustado de **0,58034 para 0,58737**. O VIF máximo sobe de **83,64 para 108,92**.
+O erro residual mede o ajuste da resposta. O VIF ajuda a perceber a inflação
+do erro padrão de cada coeficiente.
+
+**A fórmula VIF6 reajustada no Hospital–Ano vence o confronto com B pelo
+critério de menor erro residual no treino.** É a especificação escolhida
+nesta etapa, com 15 preditores e VIF máximo ainda elevado.
+
+A alternativa exploratória com total e proporção tinha 20
+preditores, erro residual de 0,19455 dias e VIF máximo de 134,42. A escolha
+final compara as duas especificações de referência de 15 preditores.
+
+### Demora observada no ano anterior {#demora-anterior}
+
+Testamos se a demora observada no mesmo hospital um ano antes melhora o ajuste. Procuramos essa demora em todo o treino da secção 1.3, onde também estão anos sem alguns preditores. Os pares sem demora anterior observada ficam fora deste teste.
+
+```{r preparar-historico}
+chaves_treino <- paste(treino$instituicao_id, treino$ano)
+linha_um_ano <- match(paste(treino$instituicao_id, treino$ano - 1), chaves_treino)
+linha_dois_anos <- match(paste(treino$instituicao_id, treino$ano - 2), chaves_treino)
+
+treino_com_historico <- treino
+treino_com_historico$demora_media_anterior <- treino$demora_media[linha_um_ano]
+treino_com_historico$demora_dois_anos_atras <- treino$demora_media[linha_dois_anos]
+treino_com_historico$tendencia_disponivel <- with(
+  treino_com_historico, demora_media_anterior - demora_dois_anos_atras
+)
+# Mantemos a observação com um ano de histórico e contribuição zero da variação.
+sem_dois_anos <- is.na(treino_com_historico$demora_dois_anos_atras)
+treino_com_historico$tendencia_disponivel[sem_dois_anos] <- 0
+treino_com_historico$ano_centrado <- treino_com_historico$ano - 2016
+
+# A amostra do confronto entre B e VIF6 serve de ponto de partida.
+treino_com_demora_anterior <- treino_cirurgias
+treino_com_demora_anterior$demora_media_anterior <-
+  treino_com_historico[rownames(treino_cirurgias), "demora_media_anterior"]
+tem_demora_anterior <- is.finite(treino_com_demora_anterior$demora_media_anterior)
+table(Ano = treino_com_demora_anterior$ano, `Tem demora anterior` = tem_demora_anterior)
+treino_com_demora_anterior <- treino_com_demora_anterior[tem_demora_anterior, ]
+```
+
+Dos 261 pares, ficam 226. Saem 33 de 2015, para os quais falta 2014, e dois pares com a demora do ano anterior em falta.
+
+```{r comparar-demora-anterior}
+VIF6 <- modelo_vif6_ano
+VIF6_comum <- lm(formula(VIF6), data = treino_com_demora_anterior, na.action = na.fail)
+VIF6DEF <- lm(
+  update(formula(VIF6), . ~ . + demora_media_anterior),
+  data = treino_com_demora_anterior, na.action = na.fail
+)
+
+modelos_demora_anterior <- list(VIF6 = VIF6_comum, `VIF6 com demora anterior` = VIF6DEF)
+resumo_vif(modelos_demora_anterior)
+tabela_vif(modelos_demora_anterior)
+anova(VIF6_comum, VIF6DEF)
+round(coef(summary(VIF6DEF))["demora_media_anterior", c("Estimate", "Std. Error")], 4)
+```
+
+Acrescentar a demora anterior baixou o erro padrão residual de 0,19845 para 0,13216 dias nos mesmos 226 pares. O $R^2$ ajustado subiu de 0,58071 para 0,81404. O VIF da demora anterior foi 2,54 e o VIF máximo subiu de 109,71 para 122,78. O ganho de ajuste justificou usar o VIF6 com demora anterior na seleção seguinte.
+
+## 3.3. Seleção de preditores {#selecao}
+
+Que termos podemos retirar com pouca perda de ajuste? Comparamos a seleção progressiva, regressiva e bidirecional pelo AIC, usando os mesmos 226 pares da fórmula com demora anterior.
+
+```{r selecao-de-variaveis}
+modelo_nulo_3_3 <- lm(
+  demora_media ~ 1,
+  data = treino_com_demora_anterior
+)
+
+modelo_forward <- step(
+  modelo_nulo_3_3,
+  scope = formula(VIF6DEF),
+  direction = "forward",
+  trace = 0
+)
+
+modelo_backward <- step(
+  VIF6DEF,
+  direction = "backward",
+  trace = 0
+)
+
+modelo_stepwise <- step(
+  modelo_nulo_3_3,
+  scope = formula(VIF6DEF),
+  direction = "both",
+  trace = 0
+)
+
+formula(modelo_forward)
+formula(modelo_backward)
+formula(modelo_stepwise)
+
+AIC(VIF6_comum, VIF6DEF, modelo_forward, modelo_backward, modelo_stepwise)
+BIC(VIF6_comum, VIF6DEF, modelo_forward, modelo_backward, modelo_stepwise)
+```
+### Comparação com a fórmula de referência {#comparacao-backward}
+
+Entre os métodos de seleção, o backward teve o menor AIC e BIC. Comparamos agora o seu ajuste com o da fórmula de partida.
+
+```{r comparar-backward-vif6def}
+comparacao_backward <- data.frame(
+  Modelo = c("VIF6DEF", "Backward"),
+  Preditores = c(length(coef(VIF6DEF)), length(coef(modelo_backward))) - 1,
+  R2_ajustado = c(
+    summary(VIF6DEF)$adj.r.squared,
+    summary(modelo_backward)$adj.r.squared
+  ),
+  REQM_treino = c(
+    sqrt(mean(residuals(VIF6DEF)^2)),
+    sqrt(mean(residuals(modelo_backward)^2))
+  ),
+  AIC = c(AIC(VIF6DEF), AIC(modelo_backward)),
+  BIC = c(BIC(VIF6DEF), BIC(modelo_backward)),
+  VIF_maximo = c(max(car::vif(VIF6DEF)), max(car::vif(modelo_backward)))
+)
+
+knitr::kable(comparacao_backward, digits = 4)
+
+anova(modelo_backward, VIF6DEF)
+```
+
+**Por que escolhemos o backward.** Entre as fórmulas testadas, o backward teve o menor AIC (−268,57) e o menor BIC (−241,21). Ao passar de 16 para 6 preditores, o erro de treino subiu ligeiramente, de 0,1271 para 0,1289 dias, e o \(R^2\) ajustado passou de 81,40% para 81,74%. O teste F parcial deu \(F(10,219)=0{,}607\) e \(p=0{,}807\), indicando pouca evidência de que os dez termos retirados acrescentem ajuste em conjunto. Escolhemos a fórmula mais curta como candidata para a próxima parte.
+
+```{r leitura-backward}
+formula(modelo_backward)                          # Ver quais termos ficaram.
+summary(modelo_backward)                          # Ler coeficientes, testes t e ajuste global.
+confint(modelo_backward)                          # Obter os intervalos de confiança de 95%.
+sort(car::vif(modelo_backward), decreasing = TRUE) # Ver onde persiste a sobreposição.
+```
+
+Nos mesmos 226 pares, a seleção regressiva passou de 16 para 6 preditores e baixou o VIF máximo de 122,78 para 44,27. O erro de treino subiu ligeiramente, de 0,1271 para 0,1289 dias. O teste F parcial deu 0,607 e valor-p de 0,807, com pouca evidência de que os dez termos retirados melhorem o ajuste em conjunto. Escolhemos a fórmula mais curta para avaliar o contributo do ano e da região.
+
+O modelo explica 82,22% da variação observada da demora no treino. O teste F global deu 168,84, com 6 e 219 graus de liberdade e um valor-p inferior a 0,001. Esse teste compara a fórmula escolhida com um modelo que estima apenas a média.
+
+Na leitura abaixo, variamos um preditor de cada vez e mantemos os restantes fixos. Os valores representam diferenças na demora média estimada.
+
+- Mais 10 técnicos superiores de saúde (tss) correspondem a um aumento de 0,0122 dias. O intervalo de confiança de 95% vai de 0,0012 a 0,0232 dias.
+- Mais 10 camas da categoria «outras» correspondem a uma diminuição de 0,0225 dias. O intervalo vai de -0,0383 a -0,0066 dias.
+- Mais 1.000 saídas de internamento cirúrgico correspondem a uma diminuição de 0,0335 dias. O intervalo vai de -0,0507 a -0,0163 dias.
+- Mais 1.000 dias de internamento cirúrgico acumulados correspondem a um aumento de 0,0047 dias. O intervalo vai de 0,0021 a 0,0074 dias.
+- Mais 1.000 dias de internamento na categoria «outras» correspondem a um aumento de 0,0091 dias. O intervalo vai de 0,0039 a 0,0142 dias.
+- Mais 0,10 dias de demora no ano anterior correspondem a um aumento de 0,0767 dias na demora estimada do ano atual. O intervalo vai de 0,0689 a 0,0845 dias.
+
+O intercepto é de 0,1751 dias. É a estimativa quando todos os preditores valem zero, uma combinação fora das observações.
+
+Os dias de internamento cirúrgico e as saídas cirúrgicas ainda têm VIF elevados, de 44,27 e 40,55. Convém ler os seus coeficientes em conjunto, porque é difícil distinguir a contribuição individual de cada um. A interpretação dos coeficientes e dos intervalos é exploratória após a seleção.
+
+## 3.4. Ano, região e variação recente {#contexto-e-historico}
+
+O ano ou a região acrescentam informação à fórmula selecionada? Testamos também se o efeito do ano varia por região e se a mudança recente na demora de cada hospital melhora a avaliação temporal.
+
+```{r contexto-e-interacoes}
+dados_contexto <- treino_com_demora_anterior
+
+dados_contexto$ano_centrado <- dados_contexto$ano - 2016
+
+dados_contexto$regiao <- relevel(
+  factor(dados_contexto$regiao),
+  ref = "Região de Saúde do Centro"
+)
+
+modelo_ano <- update(
+  modelo_backward, . ~ . + ano_centrado, data = dados_contexto
+)
+
+modelo_regiao <- update(
+  modelo_backward, . ~ . + regiao, data = dados_contexto
+)
+
+modelo_ano_regiao <- update(modelo_ano, . ~ . + regiao)
+
+modelo_interacao <- update(modelo_ano_regiao, . ~ . + ano_centrado:regiao)
+
+AIC(modelo_backward, modelo_ano, modelo_regiao, modelo_ano_regiao, modelo_interacao)
+BIC(modelo_backward, modelo_ano, modelo_regiao, modelo_ano_regiao, modelo_interacao)
+
+anova(modelo_backward, modelo_ano)
+anova(modelo_backward, modelo_regiao)
+
+anova(modelo_ano, modelo_ano_regiao)
+anova(modelo_ano_regiao, modelo_interacao)
+```
+O contributo da região e da interação com o ano foi reduzido. Para comparar as alternativas temporais numa amostra comum, usamos o histórico já construído na secção 3.2 e exigimos os preditores da fórmula backward.
+
+```{r amostra-fecho-etapa3}
+colunas_backward <- all.vars(formula(modelo_backward))
+dados_fecho_3_4 <- treino_com_historico[
+  complete.cases(treino_com_historico[colunas_backward]),
+]
+
+table(`Dois anos de histórico` = !is.na(dados_fecho_3_4$demora_dois_anos_atras))
+```
+
+Em cada ano de 2019 a 2022, ajustamos as fórmulas com o histórico anterior. O ano como categoria tem apenas critérios de ajuste, porque o nível do ano avaliado ainda não existe no treino.
+
+```{r comparar-modelos-etapa3}
+backward_fecho <- update(modelo_backward, data = dados_fecho_3_4)
+ano_numerico <- update(backward_fecho, . ~ . + ano_centrado)
+ano_categorico <- update(backward_fecho, . ~ . + factor(ano))
+variacao_recente <- update(backward_fecho, . ~ . + tendencia_disponivel)
+modelo_etapa3 <- update(variacao_recente, . ~ . + ano_centrado)
+
+erro_temporal <- function(modelo) {
+  erros <- numeric()
+
+  for (ano_teste in 2019:2022) {
+    anos_anteriores <- subset(dados_fecho_3_4, ano < ano_teste)
+    casos_do_ano <- subset(dados_fecho_3_4, ano == ano_teste)
+    ajuste <- lm(formula(modelo), data = anos_anteriores)
+    previsao <- predict(ajuste, newdata = casos_do_ano)
+    erros <- c(erros, casos_do_ano$demora_media - previsao)
+  }
+
+  sqrt(mean(erros^2))
+}
+
+modelos_fecho <- list(
+  Backward = backward_fecho,
+  Ano_numerico = ano_numerico,
+  Ano_categorico = ano_categorico,
+  Variacao_recente = variacao_recente,
+  Ano_e_variacao = modelo_etapa3
+)
+
+comparacao_fecho <- data.frame(
+  Pares = sapply(modelos_fecho, nobs),
+  AIC = sapply(modelos_fecho, AIC),
+  BIC = sapply(modelos_fecho, BIC),
+  REQM_temporal = c(
+    erro_temporal(backward_fecho),
+    erro_temporal(ano_numerico),
+    NA,
+    erro_temporal(variacao_recente),
+    erro_temporal(modelo_etapa3)
+  )
+)
+
+knitr::kable(comparacao_fecho, digits = 4)
+```
+
+A avaliação temporal interna favoreceu o backward com ano numérico e variação recente.
+
+A fórmula foi ajustada em 235 pares. Usou dois anos de histórico em 200 pares e a demora do ano anterior em 35. A combinação de ano e variação obteve o menor AIC, o menor BIC e um erro temporal interno de 0,1188 dias, face a 0,1264 dias do backward de referência.
+
+Os 131 pares avaliados de 2019 a 2022 tinham dois anos de histórico. A opção de usar apenas um permitiu incluir os 35 pares de 2016 no ajuste. A avaliação final fica reservada para 2023.
+
+# 4. Diagnóstico {#diagnostico}
+
+## 4.1. Examinar resíduos e pressupostos {#residuos}
+
+Os erros da fórmula da secção 3.4 estão centrados perto de zero? Investigamos a sua distribuição, dispersão e relação entre anos consecutivos do mesmo hospital.
+
+```{r diagnostico-4-1, fig.width=7, fig.height=4}
+# Juntar os resultados do modelo às linhas que entraram no ajuste.
+dados_diagnostico <- dados_fecho_3_4[
+  c("instituicao_id", "instituicao", "ano", "demora_media")
+]
+
+dados_diagnostico$ajustado <- fitted(modelo_etapa3)
+dados_diagnostico$residuo <- residuals(modelo_etapa3)
+dados_diagnostico$residuo_padronizado <- rstandard(modelo_etapa3)
+
+plot(
+  residuo ~ ajustado,
+  data = dados_diagnostico,
+  main = "Resíduos versus valores ajustados",
+  xlab = "Demora ajustada (dias)",
+  ylab = "Resíduo (dias)",
+  pch = 16,
+  col = "grey40"
+)
+abline(h = 0, lty = 2)
+lines(
+  lowess(dados_diagnostico$ajustado, dados_diagnostico$residuo),
+  col = "steelblue",
+  lwd = 2
+)
+
+qqnorm(
+  dados_diagnostico$residuo_padronizado,
+  main = "Gráfico Q–Q dos resíduos",
+  xlab = "Quantis teóricos", ylab = "Resíduos padronizados"
+)
+qqline(dados_diagnostico$residuo_padronizado, col = "steelblue", lwd = 2)
+
+boxplot(
+  residuo ~ ano,
+  data = dados_diagnostico,
+  main = "Resíduos por ano",
+  xlab = "Ano",
+  ylab = "Resíduo (dias)"
+)
+abline(h = 0, lty = 2)
+
+linha_residuo_anterior <- match(
+  paste(dados_diagnostico$instituicao_id, dados_diagnostico$ano - 1),
+  paste(dados_diagnostico$instituicao_id, dados_diagnostico$ano)
+)
+
+dados_diagnostico$residuo_anterior <-
+  dados_diagnostico$residuo[linha_residuo_anterior]
+
+plot(
+  residuo ~ residuo_anterior,
+  data = dados_diagnostico,
+  main = "Resíduos em anos consecutivos na mesma instituição",
+  xlab = "Resíduo do ano anterior (dias)",
+  ylab = "Resíduo do ano atual (dias)",
+  pch = 16,
+  col = "grey40"
+)
+abline(h = 0, v = 0, lty = 2)
+
+# Testes auxiliares para ler em conjunto com os gráficos.
+shapiro.test(dados_diagnostico$residuo_padronizado)
+car::ncvTest(modelo_etapa3)
+```
+Os resíduos concentraram-se em torno de zero, com ligeira curvatura face aos valores ajustados. O gráfico Q–Q mostrou desvios nas caudas. Os testes de Shapiro–Wilk e de variância constante apontaram para desvios da normalidade e heterocedasticidade, respetivamente. A associação linear entre os resíduos de anos consecutivos da mesma instituição foi fraca (r = −0,03). A análise seguinte identifica os pares instituição–ano com maior influência no ajuste.
+
+## 4.2. Identificar observações influentes {#influencia}
+
+Que observações merecem uma verificação nos dados de origem? Aplicamos os critérios de resíduos padronizados, alavancagem, distância de Cook e DFFITS à amostra da secção 4.1.
+
+```{r diagnostico-4-2}
+n <- nobs(modelo_etapa3)
+k <- modelo_etapa3$rank
+
+dados_diagnostico$alavancagem <- hatvalues(modelo_etapa3)
+dados_diagnostico$cook <- cooks.distance(modelo_etapa3)
+dados_diagnostico$dffits <- dffits(modelo_etapa3)
+
+limite_alavancagem <- 2 * k / n
+limite_dffits <- 2 * sqrt(k / (n - k))
+
+sinalizados <- subset(
+  dados_diagnostico,
+  abs(residuo_padronizado) >= 3 |
+    alavancagem > limite_alavancagem |
+    cook > 1 |
+    abs(dffits) > limite_dffits
+)
+
+sinalizados <- sinalizados[order(sinalizados$cook, decreasing = TRUE), ]
+
+knitr::kable(
+  sinalizados[c(
+    "instituicao", "ano", "residuo_padronizado",
+    "alavancagem", "cook", "dffits"
+  )],
+  digits = 3,
+  row.names = FALSE
+)
+```
+
+Dos 235 pares instituição–ano, 28 foram sinalizados por pelo menos um critério de diagnóstico. Houve 2 resíduos padronizados extremos, 17 casos de alavancagem elevada e 18 casos acima do limite de DFFITS. A maior distância de Cook foi 0,435, abaixo do corte de 1. Os cinco pares com maior distância de Cook também apresentaram os cinco maiores valores absolutos de DFFITS. Verificamos os seis pares com maior distância de Cook. São os do IPO do Porto em 2016–2018, de Tondela-Viseu em 2017 e de Coimbra em 2016 e 2020. Os limiares orientam a investigação dos registos (Camilleri et al., 2024).
+
+## 4.3. Verificação dos casos prioritários {#verificacao-casos}
+
+Os casos sinalizados correspondem aos registos originais? Reconstituímos os totais anuais a partir da base mensal e confrontamos os dias até à cirurgia e os episódios com os valores da fonte.
+
+```{r conferencia-4-3}
+# Casos ordenados pela distância de Cook na secção 4.2.
+casos_43 <- head(sinalizados, 6)
+
+mensal_43 <- read.csv(
+  file.path(pasta_dados, "analise", "hospital_mes", "hospital_mes.csv"),
+  fileEncoding = "UTF-8-BOM", check.names = FALSE
+)
+fonte_43 <- read.csv(
+  file.path(pasta_dados, "raw", "demora-media-antes-da-cirurgia.csv"),
+  fileEncoding = "UTF-8-BOM", check.names = FALSE
+)
+
+names(mensal_43)[match(names(nomes_curtos), names(mensal_43))] <-
+  unname(nomes_curtos)
+
+componentes <- grupos_variaveis$componentes_resposta
+colunas_soma <- c(
+  componentes, "doentes_saidos_cirurgica",
+  "dias_internamento_cirurgica", "dias_internamento_outras"
+)
+colunas_dezembro <- c("tss", "outras_camas")
+
+chaves_43 <- function(tabela) paste(tabela$instituicao_id, tabela$ano)
+pares <- chaves_43(casos_43)
+
+meses <- mensal_43[chaves_43(mensal_43) %in% pares, ]
+meses$valido <- as.integer(complete.cases(meses[colunas_soma]))
+
+somas <- rowsum(meses[c(colunas_soma, "valido")], chaves_43(meses))
+somas <- somas[pares, ]
+
+dezembro <- subset(meses, mes == 12)
+valores_dezembro <- dezembro[match(pares, chaves_43(dezembro)), colunas_dezembro]
+refeito <- cbind(somas[colunas_soma], valores_dezembro)
+anual <- dados_nomeados[match(pares, chaves_43(dados_nomeados)), names(refeito)]
+
+# Na fonte, os totais do ano estão no registo de dezembro.
+linhas_fonte <- match(
+  paste(casos_43$instituicao, paste0(casos_43$ano, "-12")),
+  paste(fonte_43$instituicao, fonte_43$tempo)
+)
+nomes_fonte <- names(nomes_curtos)[match(componentes, nomes_curtos)]
+publicado <- fonte_43[linhas_fonte, nomes_fonte]
+names(publicado) <- componentes
+
+conferencia_43 <- data.frame(
+  instituicao = casos_43$instituicao_id,
+  ano = casos_43$ano,
+  meses_validos = somas$valido,
+  confere_anual = somas$valido == 12 & rowSums(refeito != anual) == 0,
+  confere_fonte = rowSums(somas[componentes] != publicado) == 0,
+  demora_refeita = with(somas, dias_ate_cirurgia / episodios),
+  demora_anual = casos_43$demora_media
+)
+
+knitr::kable(conferencia_43, digits = 3, row.names = FALSE)
+```
+
+```{r contexto-dos-casos}
+consulta_43 <- subset(
+  dados_nomeados,
+  (instituicao_id == "centro hospitalar tondela viseu" & ano %in% 2016:2018) |
+    (instituicao_id == "centro hospitalar universitario coimbra" & ano %in% 2019:2021),
+  select = c(instituicao_id, ano, outras_camas, dias_internamento_outras)
+)
+
+knitr::kable(consulta_43, row.names = FALSE)
+```
+
+```{r demora-mensal-ipo}
+meses_ipo <- subset(
+  mensal_43, instituicao_id == "ipo porto" & ano %in% 2015:2018
+)
+
+boxplot(
+  demora_media ~ ano, data = meses_ipo,
+  main = "Demora mensal no IPO do Porto",
+  xlab = "Ano", ylab = "Demora média mensal (dias)"
+)
+```
+
+Os seis casos tinham os dados mensais necessários para refazer as contas anuais. Os valores obtidos coincidiram com os da base anual, e os totais de dias e episódios coincidiram com os publicados na fonte.
+No IPO do Porto, a demora elevada apareceu nos 12 meses de 2016. Em Tondela-Viseu, em 2017, e em Coimbra, em 2020, destacaram-se mudanças nos números de camas e internamento. A conferência sustenta manter os seis casos na amostra principal e avaliar a sua influência na análise de sensibilidade.
+
+# 5. Reformulação e análise de sensibilidade {#reformulacao}
+
+## 5.1. Comparar os cortes de valores omissos {#corte-omissos}
+
+Podemos aproveitar mais observações com preditores que tenham maior cobertura? Mantemos o corte de 25% como referência e testamos o de 10% como análise de sensibilidade. Primeiro comparamos as fórmulas nos mesmos 235 pares para distinguir o efeito da fórmula do efeito de recuperar observações.
+
+```{r corte-de-omissos}
+# Usamos os cortes da secção 1.3 e os preditores da fórmula da secção 3.4.
+saem_com_10 <- intersect(all.vars(formula(modelo_etapa3)), setdiff(vars_25, vars_10))
+round(pct_omissos[saem_com_10], 2)
+
+modelo_10_comum <- update(
+  modelo_etapa3,
+  . ~ . - outras_camas - dias_internamento_outras,
+  data = dados_fecho_3_4
+)
+
+comparacao_51 <- data.frame(
+  modelo = c("Referência", "Corte de 10%"),
+  pares = c(nobs(modelo_etapa3), nobs(modelo_10_comum)),
+  AIC = c(AIC(modelo_etapa3), AIC(modelo_10_comum)),
+  BIC = c(BIC(modelo_etapa3), BIC(modelo_10_comum)),
+  REQM_temporal = c(
+    erro_temporal(modelo_etapa3),
+    erro_temporal(modelo_10_comum)
+  )
+)
+
+knitr::kable(comparacao_51, digits = 4, row.names = FALSE,
+             col.names = c("Fórmula", "Pares", "AIC", "BIC", "REQM temporal (dias)"))
+```
+
+Retirar `outras_camas` e `dias_internamento_outras` reduziu a REQM temporal interna de 0,1188 para 0,1127 dias, cerca de 5,2%. Na mesma amostra, o AIC favoreceu a fórmula de referência e o BIC favoreceu ligeiramente o corte de 10%. Escolhemos a fórmula com menor erro temporal e voltámos a ajustá-la com todos os pares disponíveis para os preditores mantidos.
+
+```{r ajuste-corte-10}
+# O treino com histórico da secção 3.2 já inclui as variáveis temporais.
+colunas_10 <- all.vars(formula(modelo_10_comum))
+dados_10 <- treino_com_historico[complete.cases(treino_com_historico[colunas_10]), ]
+modelo_10 <- update(modelo_10_comum, data = dados_10)
+
+formula(modelo_10)
+c(pares = nobs(modelo_10), instituicoes = length(unique(dados_10$instituicao_id)))
+```
+
+O ajuste com o corte de 10% usa 266 pares de 40 instituições. Recuperámos 31 pares e quatro instituições face à fórmula anterior.
+
+## 5.2. Sensibilidade aos casos prioritários {#sensibilidade-casos}
+
+As estimativas e os coeficientes mudam muito quando retiramos os registos verificados na secção 4.3? Reajustamos a mesma fórmula sem os três pares do IPO do Porto e sem os seis pares prioritários. Comparamos as estimativas nas mesmas observações do ajuste completo.
+
+```{r sensibilidade-aos-casos}
+chaves_10 <- paste(dados_10$instituicao_id, dados_10$ano)
+chaves_casos <- paste(casos_43$instituicao_id, casos_43$ano)
+chaves_ipo <- chaves_casos[casos_43$instituicao_id == "ipo porto"]
+
+modelo_sem_tres_ipo <- update(
+  modelo_10, data = dados_10[!(chaves_10 %in% chaves_ipo), ]
+)
+
+modelo_sem_seis <- update(
+  modelo_10, data = dados_10[!(chaves_10 %in% chaves_casos), ]
+)
+
+coeficientes_52 <- cbind(
+  todos = coef(modelo_10),
+  sem_tres_ipo = coef(modelo_sem_tres_ipo),
+  sem_seis = coef(modelo_sem_seis)
+)
+
+knitr::kable(signif(coeficientes_52, 5),
+             col.names = c("Todos os pares", "Sem os 3 pares do IPO", "Sem os 6 prioritários"))
+
+ajuste_completo <- fitted(modelo_10)
+
+mudanca_ipo <- abs(predict(modelo_sem_tres_ipo, newdata = dados_10) - ajuste_completo)
+mudanca_seis <- abs(predict(modelo_sem_seis, newdata = dados_10) - ajuste_completo)
+
+sensibilidade_52 <- data.frame(
+  cenario = c("Todos os pares", "Sem os 3 pares do IPO", "Sem os 6 prioritários"),
+  pares_no_ajuste = c(nobs(modelo_10), nobs(modelo_sem_tres_ipo), nobs(modelo_sem_seis)),
+  mudanca_media_dias = c(0, mean(mudanca_ipo), mean(mudanca_seis)),
+  maior_mudanca_dias = c(0, max(mudanca_ipo), max(mudanca_seis))
+)
+
+knitr::kable(sensibilidade_52, digits = 4, row.names = FALSE,
+             col.names = c("Cenário", "Pares no ajuste", "Mudança média (dias)", "Maior mudança (dias)"))
+```
+
+Retirar os seis pares mudou as estimativas em média 0,0062 dias, cerca de nove minutos. Mantivemos os casos porque os registos conferiam e a alteração média foi pequena.
+
+## 5.3. Retirada de TSS e diagnósticos da fórmula final {#diagnostico-final}
+
+Retiramos `tss` (técnicos superiores de saúde) da fórmula para simplificar o modelo e aproveitar os pares com informação completa nos restantes preditores. A decisão foi tomada depois de consultar os resultados de 2023. Guardamos a fórmula anterior para comparar as duas versões nos mesmos casos.
+
+```{r ajuste-sem-tss}
+# A fórmula e os 266 pares da secção 5.1 servem de referência.
+modelo_sem_tss_comum <- update(modelo_10, . ~ . - tss)
+colunas_finais <- all.vars(formula(modelo_sem_tss_comum))
+dados_final <- treino_com_historico[complete.cases(treino_com_historico[colunas_finais]), ]
+modelo_final <- update(modelo_sem_tss_comum, data = dados_final)
+
+formula(modelo_final)
+c(pares = nobs(modelo_final), instituicoes = length(unique(dados_final$instituicao_id)))
+```
+
+A retirada de `tss` recuperou 24 pares e aumentou de 40 para 45 o número de instituições no ajuste. A versão de cinco preditores usa 290 pares.
+
+```{r diagnostico-final}
+residuos_final <- residuals(modelo_final)
+estimativas_final <- fitted(modelo_final)
+chaves_final <- paste(dados_final$instituicao_id, dados_final$ano)
+
+linha_anterior_53 <- match(
+  paste(dados_final$instituicao_id, dados_final$ano - 1),
+  chaves_final
+)
+
+painel <- par(mfrow = c(2, 2))
+
+plot(modelo_final, which = 1, caption = "Resíduos face às estimativas", ann = FALSE)
+title(xlab = "Demora ajustada (dias)", ylab = "Resíduo (dias)")
+
+plot(modelo_final, which = 2, caption = c("", "Gráfico Q–Q dos resíduos"), ann = FALSE)
+title(xlab = "Quantis teóricos", ylab = "Resíduos padronizados")
+
+boxplot(
+  residuos_final ~ dados_final$ano,
+  xlab = "Ano", ylab = "Resíduo (dias)"
+)
+abline(h = 0, lty = 2)
+
+plot(
+  residuos_final[linha_anterior_53], residuos_final,
+  xlab = "Resíduo do ano anterior (dias)",
+  ylab = "Resíduo do ano atual (dias)"
+)
+abline(h = 0, v = 0, lty = 2)
+
+par(painel)
+
+shapiro.test(rstandard(modelo_final))
+car::ncvTest(modelo_final)
+
+# Repetimos o teste sem os casos prioritários da secção 5.2.
+modelo_final_sem_seis <- update(modelo_final, data = dados_final[!(chaves_final %in% chaves_casos), ])
+car::ncvTest(modelo_final_sem_seis)
+
+c(
+  maior_erro_absoluto_horas = max(abs(residuos_final)) * 24,
+  dp_abaixo_de_um_dia_horas = sd(residuos_final[estimativas_final < 1]) * 24,
+  dp_um_dia_ou_mais_horas = sd(residuos_final[estimativas_final >= 1]) * 24,
+  correlacao_residuos_consecutivos = cor(
+    residuos_final[linha_anterior_53], residuos_final, use = "complete.obs"
+  )
+)
+```
+
+Os resíduos ficaram centrados perto de zero, com desvios nas caudas e maior dispersão para demoras estimadas mais elevadas. A incerteza das estimativas varia entre instituições, sobretudo nos extremos. A relação entre os dias de internamento cirúrgico e os doentes saídos continua a dificultar a leitura da contribuição individual dos dois preditores. A correlação de −0,044 entre resíduos consecutivos é pequena. A repetição de observações por instituição continua a poder afetar a precisão estatística.
+
+# 6. Validação e entrega {#validacao}
+
+## 6.1. Validação temporal do modelo {#validacao-temporal}
+
+A regressão sem `tss` melhora a estimativa face à média do treino e à demora observada no ano anterior? Para 2018–2022, reajustamos a fórmula com os pares dos anos anteriores. Para 2023, aplicamos o modelo revisto, ajustado até 2022. Em cada ano, os três métodos usam os mesmos casos de teste. A análise com a fórmula revista é retrospectiva, incluindo a comparação de 2023, que foi feita após o teste original com `tss`.
+
+### Preparação dos dados de 2023 {#amostra-2023}
+
+Criam-se as variáveis temporais utilizadas pelo modelo e selecionam-se as instituições com informação disponível para realizar a previsão.
+
+```{r preparacao-validacao-2023}
+dados_2023 <- validacao
+
+linha_2022 <- match(paste(dados_2023$instituicao_id, 2022), chaves_treino)
+linha_2021 <- match(paste(dados_2023$instituicao_id, 2021), chaves_treino)
+
+dados_2023$demora_media_anterior <- treino$demora_media[linha_2022]
+
+dados_2023$demora_dois_anos_atras <- treino$demora_media[linha_2021]
+dados_2023$tendencia_disponivel <- with(dados_2023, demora_media_anterior - demora_dois_anos_atras)
+sem_dois_anos_2023 <- is.na(dados_2023$demora_dois_anos_atras)
+dados_2023$tendencia_disponivel[sem_dois_anos_2023] <- 0
+
+dados_2023$ano_centrado <- 2023 - 2016
+
+completos_2023 <- complete.cases(dados_2023[colunas_finais])
+avaliados_2023 <- dados_2023[completos_2023, ]
+
+c(
+  disponiveis = nrow(validacao),
+  excluidos = nrow(validacao) - nrow(avaliados_2023),
+  avaliados = nrow(avaliados_2023)
+)
+omissos_2023 <- colSums(is.na(dados_2023[colunas_finais]))
+omissos_2023[omissos_2023 > 0]
+```
+
+Das 43 instituições com demora observada em 2023, a fórmula revista permite avaliar 41. Ficam de fora duas por falta dos dias de internamento cirúrgico. Numa delas também falta o número de doentes saídos da especialidade cirúrgica. As outras seis exclusões do teste original deviam-se à falta de `tss`.
+
+### Efeito da retirada de `tss` nos mesmos casos {#comparacao-tss}
+
+Para distinguir o efeito da variável do efeito da mudança de amostra, comparamos as duas fórmulas ajustadas nos mesmos 266 pares e avaliadas nas mesmas 35 instituições do teste original.
+
+```{r comparacao-tss-2023}
+colunas_com_tss <- all.vars(formula(modelo_10))
+teste_comum_2023 <- dados_2023[complete.cases(dados_2023[colunas_com_tss]), ]
+estimativas_comuns <- cbind(
+  `Regressão com TSS` = predict(modelo_10, newdata = teste_comum_2023),
+  `Regressão sem TSS` = predict(modelo_sem_tss_comum, newdata = teste_comum_2023),
+  `Média do treino` = rep(mean(dados_10$demora_media), nrow(teste_comum_2023)),
+  `Repetir 2022` = teste_comum_2023$demora_media_anterior
+)
+reqm_tss_2023 <- sqrt(colMeans((teste_comum_2023$demora_media - estimativas_comuns)^2))
+knitr::kable(data.frame(Método = names(reqm_tss_2023), `REQM (dias)` = unname(reqm_tss_2023),
+                        check.names = FALSE), digits = 4, row.names = FALSE)
+```
+
+Nos mesmos casos, a retirada de `tss` reduziu a REQM de 0,1280 para 0,1242 dias. A repetição de 2022 manteve o menor erro, 0,0980 dias. A avaliação que se segue usa toda a amostra disponível para a fórmula sem `tss`.
+
+### Previsões anuais e intervalos de previsão {#previsoes-anuais}
+
+Usamos uma janela de treino expansiva e guardamos as previsões, os erros e os intervalos de 50%, 80% e 95%. A média de referência é calculada nos pares de treino de cada ano. A segunda referência é a demora observada no ano anterior na mesma instituição.
+
+```{r previsoes-anuais}
+previsoes <- data.frame()
+desempenho <- data.frame()
+cobertura <- data.frame()
+amostra_anual <- data.frame()
+anos_teste <- 2018:2023
+
+for (ano_teste in anos_teste) {
+
+  # A fórmula revista e os seus pares completos de treino vêm da secção 5.3.
+  historico <- subset(dados_final, ano < ano_teste)
+
+  # Em 2023, usamos o ajuste revisto com os dados até 2022.
+  if (ano_teste < 2023) {
+
+    teste <- subset(dados_final, ano == ano_teste)
+    ajuste <- lm(formula(modelo_final), data = historico)
+
+  } else {
+
+    teste <- avaliados_2023
+    ajuste <- modelo_final
+
+  }
+
+  amostra_anual <- rbind(amostra_anual, data.frame(
+    ano = ano_teste, treino = nrow(historico), avaliados = nrow(teste)
+  ))
+  media_treino <- mean(historico$demora_media)
+  previsao <- predict(ajuste, newdata = teste, se.fit = TRUE)
+
+  estimado <- previsao$fit
+  observado <- teste$demora_media
+
+  # O intervalo para uma observação inclui a variabilidade residual do modelo.
+  desvio <- sqrt(previsao$se.fit^2 + sigma(ajuste)^2)
+
+  margem_50 <- qt(0.75, previsao$df) * desvio
+  margem_80 <- qt(0.90, previsao$df) * desvio
+  margem_95 <- qt(0.975, previsao$df) * desvio
+
+  erros <- data.frame(
+    Modelo = observado - estimado,
+    Media = observado - media_treino,
+    Anterior = observado - teste$demora_media_anterior
+  )
+
+  # which.min escolhe o primeiro método se houver empate.
+  melhor <- names(erros)[apply(abs(erros), 1, which.min)]
+
+  distancia <- abs(erros$Modelo)
+
+  # Identificar o menor intervalo que contém o valor observado.
+  faixa <- rep("Fora dos 95%", nrow(teste))
+
+  faixa[distancia <= margem_95] <- "95%"
+  faixa[distancia <= margem_80] <- "80%"
+  faixa[distancia <= margem_50] <- "50%"
+
+  previsoes <- rbind(previsoes, data.frame(
+    ano = ano_teste,
+    instituicao = teste$instituicao,
+    real = observado,
+    estimado = estimado,
+    inferior_95 = estimado - margem_95,
+    superior_95 = estimado + margem_95,
+    media_historica = media_treino,
+    ano_anterior = teste$demora_media_anterior,
+    erro = erros$Modelo,
+    distancia_padronizada = distancia / desvio,
+    faixa = faixa,
+    melhor = melhor
+  ))
+
+  eqm <- colMeans(erros^2)
+  reqm <- sqrt(eqm)
+
+  desempenho <- rbind(desempenho, data.frame(
+    ano = ano_teste,
+    instituicoes = nrow(teste),
+    metodo = names(erros),
+    MAE = colMeans(abs(erros)),
+    EQM = eqm,
+    REQM = reqm,
+    ganho_modelo_pct = 100 * (1 - reqm["Modelo"] / reqm)
+  ))
+
+  cobertura <- rbind(cobertura, data.frame(
+    ano = ano_teste,
+    intervalo_50 = mean(distancia <= margem_50) * 100,
+    intervalo_80 = mean(distancia <= margem_80) * 100,
+    intervalo_95 = mean(distancia <= margem_95) * 100,
+    amplitude_media_95 = mean(2 * margem_95)
+  ))
+
+}
+
+knitr::kable(amostra_anual, col.names = c("Ano", "Pares no ajuste", "Instituições avaliadas"))
+```
+
+### Análise individual das previsões {#previsoes-individuais}
+
+A tabela seguinte mostra os valores observados, estimados e os erros em dias. Os limites são os do intervalo de 95%.
+
+A distância padronizada permite avaliar a dimensão do erro tendo em consideração a incerteza associada à previsão.
+
+<details>
+<summary>Ver as 246 previsões individuais de 2018 a 2023</summary>
+
+::: {style="overflow-x: auto;"}
+
+```{r tabela-previsoes-individuais}
+knitr::kable(
+  transform(previsoes, melhor = c(
+    Modelo = "Regressão", Media = "Média do treino", Anterior = "Repetir ano anterior"
+  )[melhor]), digits = 3, row.names = FALSE,
+  col.names = c("Ano", "Instituição", "Observado", "Regressão",
+                "Limite inferior", "Limite superior", "Média do treino",
+                "Repetir ano anterior", "Erro com sinal", "Distância padronizada",
+                "Faixa", "Melhor método")
+)
+```
+
+:::
+
+</details>
+
+A tabela de 2023 apresenta valores em dias. O erro com sinal é o observado menos o estimado pela regressão. Os limites referem-se ao intervalo de 95% e a faixa é o menor intervalo que contém o valor observado.
+
+```{r tabela-previsoes-2023}
+knitr::kable(
+  subset(previsoes, ano == 2023,
+         select = c(instituicao, real, estimado, media_historica, ano_anterior,
+                    erro, inferior_95, superior_95, faixa)),
+  col.names = c("Instituição", "Observado", "Regressão", "Média do treino",
+                "Repetir 2022", "Erro com sinal", "Limite inferior", "Limite superior", "Faixa"),
+  digits = 3,
+  row.names = FALSE
+)
+```
+
+Os maiores erros da regressão ocorreram em Santarém (+0,292 dias), no Hospital Fernando Fonseca (+0,280) e no IPO de Coimbra (−0,261). No Centro Hospitalar do Oeste e na ULS do Baixo Alentejo, a regressão reduziu o erro absoluto face a repetir 2022 em 0,091 e 0,083 dias, respetivamente.
+
+### Comparação do desempenho dos métodos {#desempenho}
+
+O desempenho dos três métodos será avaliado através do erro absoluto médio (MAE), do erro quadrático médio (EQM) e da raiz do erro quadrático médio (REQM).
+
+Calcula-se também o ganho percentual do modelo relativamente a cada método de referência. Valores positivos indicam uma redução do erro e valores negativos indicam um aumento do erro.
+
+```{r comparacao-desempenho-anual}
+knitr::kable(
+  transform(desempenho, metodo = c(
+    Modelo = "Regressão", Media = "Média do treino", Anterior = "Repetir ano anterior"
+  )[metodo]),
+  col.names = c("Ano", "Instituições", "Método", "MAE (dias)", "EQM (dias²)",
+                "REQM (dias)", "Ganho da regressão (%)"),
+  digits = 4,
+  row.names = FALSE
+)
+```
+
+A regressão teve menor REQM do que a média do treino nos seis anos e do que repetir o ano anterior entre 2019 e 2022. Nas 41 instituições de 2023, a REQM foi 0,1248 dias para a regressão, 0,2974 para a média do treino e 0,0921 para a repetição. O MAE deu a mesma ordenação.
+
+### Avaliação dos intervalos de previsão {#intervalos}
+
+Pretende-se verificar se a percentagem de valores observados dentro dos intervalos de previsão se aproxima dos níveis teóricos de 50%, 80% e 95%.
+
+Esta análise permite avaliar a capacidade do modelo para quantificar a incerteza das suas previsões, considerando as limitações identificadas na análise dos resíduos.
+
+```{r cobertura-intervalos-previsao}
+knitr::kable(
+  cobertura,
+  col.names = c("Ano", "Cobertura 50% (%)", "Cobertura 80% (%)", "Cobertura 95% (%)",
+                "Largura média de 95% (dias)"),
+  digits = 2,
+  row.names = FALSE
+)
+```
+
+A largura média do intervalo de 95% diminuiu de 0,722 dias em 2018 para 0,516 em 2023. Em 2023, este intervalo conteve 38 dos 41 valores observados. O intervalo de 80% conteve 34 e o de 50% conteve 18. A cobertura oscilou entre anos, mesmo com intervalos progressivamente mais estreitos.
+
+### Frequência de melhor desempenho {#vitorias}
+
+Para complementar a comparação dos erros médios, contabiliza-se o número de instituições em que cada método apresentou a previsão mais próxima do valor observado.
+
+```{r frequencia-melhor-metodo}
+table(
+  Ano = previsoes$ano,
+  `Melhor método` = factor(
+    previsoes$melhor, levels = c("Modelo", "Media", "Anterior"),
+    labels = c("Regressão", "Média do treino", "Repetir ano anterior")
+  )
+)
+```
+
+Repetir 2022 foi o melhor método em 23 das 41 instituições, seguido da regressão em 12 e da média do treino em seis. Não houve empates. A regressão ficou abaixo do observado em 33 instituições, com erro médio de +0,067 dias.
+
+### Evolução temporal do desempenho {#evolucao-desempenho}
+
+A representação gráfica da REQM permite acompanhar a evolução da precisão dos três métodos e verificar se o aumento da informação histórica disponível contribuiu para melhorar as previsões.
+
+```{r evolucao-desempenho-anual}
+matplot(
+  anos_teste,
+  matrix(desempenho$REQM, ncol = 3, byrow = TRUE),
+  type = "b",
+  pch = 19,
+  lty = 1,
+  col = c("blue", "red", "darkgreen"),
+  xlab = "Ano",
+  ylab = "REQM (dias)",
+  main = "Evolução do erro de previsão"
+)
+
+legend(
+  "center",
+  legend = c("Regressão", "Média do treino", "Repetir ano anterior"),
+  col = c("blue", "red", "darkgreen"),
+  lty = 1,
+  pch = 19
+)
+```
+
+A REQM da regressão caiu de 0,1985 dias em 2018 para 0,1039 em 2019 e oscilou nos anos seguintes, chegando a 0,1248 em 2023. O aumento dos pares de treino coincidiu com a melhoria inicial e também com oscilações posteriores. A composição da amostra e a dificuldade da estimação podem variar entre anos.
+
+### Comparação exploratória dos termos do histórico {#comparacao-exploratoria}
+
+Nesta análise complementar, retiramos a tendência e experimentamos uma regressão só com a demora anterior. Mantemos os casos de treino e de teste da avaliação principal para medir o efeito da fórmula. Uma diferença negativa de REQM favorece a variante.
+
+```{r comparacao-exploratoria}
+formula_completa <- formula(modelo_final)
+formula_sem_tendencia <- update(formula_completa, . ~ . - tendencia_disponivel)
+formula_so_anterior <- demora_media ~ demora_media_anterior
+comparacao_exploratoria <- data.frame()
+
+for (ano_teste in anos_teste) {
+  # Usamos as mesmas amostras e a REQM completa da avaliação principal.
+  historico <- subset(dados_final, ano < ano_teste)
+  teste <- if (ano_teste < 2023) subset(dados_final, ano == ano_teste) else avaliados_2023
+  reqm_completa <- desempenho$REQM[desempenho$ano == ano_teste & desempenho$metodo == "Modelo"]
+
+  sem_tendencia <- lm(formula_sem_tendencia, data = historico)
+  so_anterior <- lm(formula_so_anterior, data = historico)
+  reqm_sem_tendencia <- sqrt(mean((teste$demora_media - predict(sem_tendencia, teste))^2))
+  reqm_so_anterior <- sqrt(mean((teste$demora_media - predict(so_anterior, teste))^2))
+
+  comparacao_exploratoria <- rbind(comparacao_exploratoria, data.frame(
+    ano = ano_teste, completa = reqm_completa,
+    sem_tendencia = reqm_sem_tendencia, diferenca_sem = reqm_sem_tendencia - reqm_completa,
+    so_anterior = reqm_so_anterior, diferenca_so = reqm_so_anterior - reqm_completa
+  ))
+}
+knitr::kable(comparacao_exploratoria, digits = 4, caption = "REQM e diferenças em dias",
+             col.names = c("Ano", "Completa", "Sem tendência", "Diferença",
+                           "Só demora anterior", "Diferença"))
+```
+
+A tendência reduziu a REQM em 2019, 2021 e 2022 e aumentou-a em 2018, 2020 e 2023. Em 2023, a REQM baixou de 0,1248 para 0,1046 dias ao retirar a tendência. A regressão só com a demora anterior obteve 0,0915 dias, perto dos 0,0921 da repetição de 2022.
+
+## 6.2. Conclusão geral {#conclusao-geral}
+
+Quisemos saber com que precisão se podia estimar a demora média antes da cirurgia. Usámos uma regressão linear com uma observação por instituição e ano para acompanhar a evolução de cada hospital e relacionar a demora com os seus recursos e atividade anuais. Confirmámos o cálculo da demora, a coerência dos totais cirúrgicos e o padrão dos dados em falta. Reservámos 2023 para o teste final.
+
+As correlações e a análise da multicolinearidade orientaram a retirada de preditores redundantes. A demora observada no ano anterior melhorou o ajuste. A variação entre os dois anos anteriores, combinada com o ano como variável numérica, reduziu o erro na avaliação temporal interna. Ao retirar dois indicadores com mais de 10% de valores omissos, recuperámos 31 observações e ajustámos a fórmula original em 266 pares. Depois de consultar o teste de 2023, retirámos também `tss`. A versão revista ficou com 290 pares e cinco preditores.
+
+A fórmula final tem cinco preditores. O resumo apresenta os coeficientes, os erros padrão e as medidas de ajuste. A tabela de VIF mostra onde persiste a sobreposição entre preditores.
+
+```{r resumo-modelo-final}
+# Modelo revisto na secção 5.3, ajustado com dados até 2022.
+formula(modelo_final)
+summary(modelo_final)
+
+vif_modelo_final <- sort(car::vif(modelo_final), decreasing = TRUE)
+knitr::kable(
+  data.frame(Variável = names(vif_modelo_final), VIF = unname(vif_modelo_final)),
+  digits = 2,
+  row.names = FALSE,
+  caption = "VIF dos preditores do modelo final"
+)
+```
+
+No treino, o modelo teve um $R^2$ ajustado de 84,9% e um erro padrão residual de 0,129 dias. Os maiores VIF foram os dos dias de internamento cirúrgico (39,55) e dos doentes saídos da especialidade cirúrgica (36,21). Esta sobreposição dificulta a interpretação dos seus coeficientes individuais.
+
+Mantivemos os casos influentes porque os valores conferiam com os registos de origem e retirá-los alterava pouco as estimativas. Os desvios à normalidade nas caudas e a dispersão desigual dos erros reduzem a confiança nos intervalos, sobretudo em casos extremos. A possível dependência entre anos do mesmo hospital pode levar a sobrestimar a precisão estatística.
+
+Nos mesmos hospitais de cada ano, a regressão superou sempre a média do treino e teve menor REQM do que repetir o ano anterior entre 2019 e 2022. Em 2023, repetir 2022 foi mais preciso. Nas 41 instituições da avaliação revista, a repetição teve uma REQM de 0,0921 dias, face a 0,1248 da regressão. O histórico de cada hospital revelou-se uma referência difícil de superar. Uma previsão antes do início do ano exigiria antecipar os dados de internamento cirúrgico desse ano que a regressão utiliza.
+
+A [validação temporal autónoma](validacao_hospital_ano.html) reúne as previsões e os resultados comparativos. O [R Markdown da validação](validacao_hospital_ano.Rmd) permite reproduzi-los a partir da base anual.
+
+[dados]: ../../data/analise/hospital_ano/hospital_ano.csv
